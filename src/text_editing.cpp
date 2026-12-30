@@ -14,12 +14,6 @@ namespace isoduo {
 namespace detail {
 using TextFieldModule = TypeModule<TextFieldHandle>;
 
-TextFieldState* UiState::textState(std::string_view id) {
-    return TextFieldState::from(writeInstance(id));
-}
-const TextFieldState* UiState::textState(std::string_view id) const {
-    return TextFieldState::from(readInstance(id));
-}
 bool UiState::textComposing(std::string_view id) const {
     bool composing = false;
     if (const auto* component = find(id))
@@ -218,11 +212,10 @@ void UiState::captureTextIntent(TextIntent& intent, const TextFieldState& field)
 
 Result UiState::continueTextIntent(const TextIntent& intent, bool editing) {
     const auto& id = intent.identity.id_;
-    return withComponentRead(intent.identity, "continueTextIntent", [&](const Component& component) -> Result {
-        if (editing) {
-            if (auto access = ComponentRead(*this, component).writableText(); !access) return access;
-        } else if (auto access = available(id); !access) return access;
-        const auto& field = *TextFieldState::from(readInstance(id));
+    if (auto access = componentAdmission(id, &intent.identity.lifetime_); !access) return access;
+    if (auto access = editing ? writable(id) : available(id); !access) return access;
+    return inspectOriginalInstance(intent.identity, "continueTextIntent", [&](const ComponentRead::Instance& instance, bool) -> Result {
+        const auto& field = *TextFieldState::from(instance);
         if (field.composing() || textSession_ != intent.session || field.editing().revision != intent.revision ||
             field.editing().selectionChanges != intent.selectionChanges)
             return {Status::busy, u"Text or selection has changed"};
@@ -235,8 +228,9 @@ Result UiState::writeSelection(const ComponentIdentity& identity, ClipboardActio
     TextIntent intent{identity};
     std::optional<ClipboardData> data;
     bool rich = false;
-    if (auto access = withComponentRead(identity, "writeSelection: capture", [&](const Component&) -> Result {
-            const auto& field = *TextFieldState::from(readInstance(target));
+    if (auto access = componentAdmission(target, &identity.lifetime_); !access) return access;
+    if (auto access = inspectOriginalInstance(identity, "writeSelection: capture", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto& field = *TextFieldState::from(instance);
             if (field.editing().begin() == field.editing().end()) return {};
             data = field.selectionData();
             rich = field.isRich();
@@ -266,9 +260,9 @@ Result UiState::pasteClipboard(std::string_view id) {
     const auto identity = identityOf(*find(target));
     TextIntent intent{identity};
     bool rich = false;
-    if (auto access = withComponentRead(identity, "pasteClipboard: capture", [&](const Component& component) -> Result {
-            if (auto access = ComponentRead(*this, component).writableText(); !access) return access;
-            const auto* field = TextFieldState::from(readInstance(target));
+    if (auto access = writable(target); !access) return access;
+    if (auto access = inspectOriginalInstance(identity, "pasteClipboard: capture", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto* field = TextFieldState::from(instance);
             captureTextIntent(intent, *field);
             rich = field->isRich();
             return {};

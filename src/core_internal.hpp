@@ -647,6 +647,16 @@ private:
         const ComponentRead::Instance instance(record->state.get());
         return read(instance, record->readOnly);
     }
+    template <class Read, class Field = TextFieldState>
+    Result inspectTextField(std::string_view id, std::string_view site, Read&& read) const {
+        const auto* component = find(id);
+        if (!component) return {Status::notFound, std::u16string(componentGone)};
+        return inspectOriginalInstance(identityOf(*component), site, [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto* field = Field::from(instance);
+            if (!field) return {Status::invalidValue, u"Component is not a text field"};
+            return read(*field);
+        });
+    }
     template <class Cleanup>
     void cleanUpInstance(const ComponentIdentity& identity, std::string_view site, Cleanup&& cleanup) {
         static_assert(std::is_same_v<std::invoke_result_t<Cleanup&, ComponentWrite::Instance&>, void>);
@@ -767,8 +777,6 @@ private:
     // semantic capture, whose snapshot readers are application code that may remove it.
     // The state of a text field, in its instance record until the removal safe point; null for any other component.
     // Defined in core.cpp, where the state is complete.
-    TextFieldState* textState(std::string_view id);
-    const TextFieldState* textState(std::string_view id) const;
     // Which page of which paged component (tabs, a navigation list) holds a component: the owner's id and the page's index.
     // The pages themselves are the owner's instance state (components/pages.hpp); the foundation keeps only this membership.
     std::map<Id, std::pair<Id, std::size_t>, std::less<>> pageMembers_;
@@ -839,12 +847,8 @@ private:
     bool dialogMember(std::string_view id) const;
     // Each field module names its connection in FieldKind. Null when the component has none.
     template <class Handle> auto* fieldOf(std::string_view id) {
-        if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-            return textState(id);
-        } else {
-            auto* state = writeInstance(id).state<FieldInstance<ConnectionOf<Handle>>>();
-            return state ? &state->connection : nullptr;
-        }
+        auto* state = writeInstance(id).state<FieldInstance<ConnectionOf<Handle>>>();
+        return state ? &state->connection : nullptr;
     }
     // The same for a component known to have it; a missing one is an internal framework error.
     template <class Handle> auto& fieldAt(std::string_view id) {
@@ -980,7 +984,6 @@ private:
     bool notifyingFocus_ = false;
     Result writable(std::string_view id, std::string_view usageOperation = {});
     Result richWritable(std::string_view id, std::string_view usageOperation = {});
-    Result replaceSelection(std::string_view id, std::u16string_view insertion);
     Result replaceSelection(const ComponentIdentity& identity, std::u16string_view insertion);
     // Replaces [first, last) of the text; insertedSpans (relative to the insertion) override the typing style.
     Result replaceRange(const ComponentIdentity& identity, unsigned first, unsigned last, std::u16string_view insertion,

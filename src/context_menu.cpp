@@ -174,8 +174,9 @@ Result detail::UiState::openMenu(std::string_view id, std::optional<MenuPosition
     }
     if (textOffset) {  // a press on text outside the selection moves the caret there first
         bool moveCaret = false;
-        if (auto r = withComponentRead(identity, "openMenu: caret", [&](const Component&) -> Result {
-            if (const auto* field = textState(target)) {
+        if (auto r = componentAdmission(target, &identity.lifetime_); !r) return r;
+        if (auto r = inspectOriginalInstance(identity, "openMenu: caret", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            if (const auto* field = TextFieldState::from(instance)) {
                 const auto& session = field->editing();
                 moveCaret = session.begin() == session.end() || *textOffset < session.begin() || *textOffset > session.end();
             }
@@ -381,9 +382,14 @@ Result detail::UiState::menuText(std::u16string_view text) {
 Result detail::UiState::deleteSelection(std::string_view id) {
     OperationScope operation(this);
     if (auto result = writable(id); !result) return result;
-    const auto* field = std::as_const(*this).textState(id);
-    if (field->editing().begin() == field->editing().end()) return {};
-    return replaceSelection(id, u"");
+    const auto identity = identityOf(*find(id));
+    bool selected = false;
+    if (auto access = inspectOriginalInstance(identity, "deleteSelection", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto& session = TextFieldState::from(instance)->editing();
+            selected = session.begin() != session.end();
+            return {};
+        }); !access) return access;
+    return selected ? replaceSelection(identity, u"") : Result{};
 }
 Query<MenuSnapshot> detail::UiState::menuInfo() {
     if (!menu_) return {Status::hidden, u"Context menu is closed", std::nullopt};
