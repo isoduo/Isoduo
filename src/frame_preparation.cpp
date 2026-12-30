@@ -21,6 +21,13 @@ void HostSession::setFrameHidden(bool hidden) {
     if (!hidden && preparation_.redrawPending && claimed() && !ui_.stopReason()) window_.requestRedraw();
 }
 
+void HostSession::relayout() {
+    if (arranging()) return;
+    // The frame in preparation still owes a paint for the changes this layout consumes.
+    if (preparation_.active && layoutNeeded()) preparation_.redrawPending = true;
+    window_.arrangeFrame(*this);
+}
+
 HostSession::PreparedFrame HostSession::FramePreparation::prepare(HostSession& host, bool redraw, bool hidden, FrameOpportunity opportunity) {
     redrawPending |= redraw;
     if (active) return {FrameDisposition::busy};

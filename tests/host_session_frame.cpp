@@ -26,6 +26,7 @@ struct Session {
     std::optional<DrawingAreaHandle> other;
     std::optional<SliderHandle> slider;
     std::optional<LabelHandle> label;
+    std::optional<TextFieldHandle> field;
     std::function<void()> observeLayout;
     int areaHeight = 20;
     detail::HostSession host{window, claim, ui, webAppearance(), measure,
@@ -35,6 +36,7 @@ struct Session {
         if (other) items.push_back(layout::drawingArea(*other, 20));
         if (slider) items.push_back(layout::component(*slider));
         if (label) items.push_back(layout::component(*label));
+        if (field) items.push_back(layout::component(*field));
         return layout::column(std::move(items), 0, 0);
     }, scroll};
 
@@ -640,6 +642,58 @@ void changedPageAdmitsAWaitingRequestAtDispatch() {
     check(calls == 1, "Dispatch lays out the changed page to run the waiting request");
 }
 
+void caretMoveDuringACallbackUsesCurrentLines() {
+    const std::u16string wrapped(200, u'a');
+    std::vector<unsigned> carets;
+    for (const bool duringCallback : {false, true}) {
+        Session session;
+        const auto field = test::requireValue(session.ui.addTextField(
+            {.id = "note", .label = u"Note", .multiline = true, .visibleLines = 3}));
+        session.field = field;
+        std::u16string note = u"short";
+        check(bool(field.connectSource({[&] { return note; }, test::ignoreNotifications})) &&
+              bool(field.connectImmediate([&](const Change<TextFieldHandle>& change) {
+                  note = change.value;
+                  return Result{};
+              })), "Connect the field");
+        session.claim.state().onRelayout([&] { session.host.relayout(); });
+        session.host.arrange();
+        check(bool(field.focus()), "Focus the field");
+        session.host.prepareFrame(true, false, FrameOpportunity::paint);
+        const auto edit = [&] {
+            check(bool(field.setValue(wrapped)) && bool(field.select(0, 0)) &&
+                  bool(session.claim.state().keyDown({.key = Key::down})), "Replace the text and move the caret down");
+            carets.push_back(session.claim.state().hostEdit("note")->selection.caret);
+            return Result{};
+        };
+        if (!duringCallback) {
+            edit();
+            continue;
+        }
+        const auto sample = session.window.time;
+        check(bool(session.area.onFrame([&](const FrameInfo&) { return edit(); })) && bool(session.area.requestFrame()),
+              "Deliver the input while a callback runs");
+        const auto dispatch = session.host.prepareFrame(false, false, FrameOpportunity::dispatch);
+        check(dispatch.disposition == Disposition::awaitingPaint,
+              "The frame still waits for paint after input laid it out");
+        session.window.time += std::chrono::milliseconds(20);
+        const auto paint = session.host.prepareFrame(true, false, FrameOpportunity::paint);
+        check(paint.disposition == Disposition::draw && paint.time == sample, "Paint keeps the callback's sample");
+    }
+    check(carets.size() == 2 && carets[0] > 0 && carets[0] < wrapped.size(), "Down moves to the next wrapped line");
+    check(carets[1] == carets[0], "A callback does not change where Down moves the caret");
+}
+
+void relayoutFromInsideThePageDoesNotRecurse() {
+    Session session;
+    int layouts = 0;
+    session.observeLayout = [&] {
+        if (++layouts < 3) session.host.relayout();
+    };
+    session.host.relayout();
+    check(layouts == 1, "A layout in progress is not restarted");
+}
+
 void requestMadeByPaintLayoutRunsNextFrame() {
     using namespace std::chrono_literals;
     Session session;
@@ -779,6 +833,14 @@ TEST(host_session_frame, ready_callback_lays_out_before_and_after_dispatch) {
 
 TEST(host_session_frame, changed_page_admits_a_waiting_request_at_dispatch) {
     changedPageAdmitsAWaitingRequestAtDispatch();
+}
+
+TEST(host_session_frame, caret_move_during_a_callback_uses_current_lines) {
+    caretMoveDuringACallbackUsesCurrentLines();
+}
+
+TEST(host_session_frame, relayout_from_inside_the_page_does_not_recurse) {
+    relayoutFromInsideThePageDoesNotRecurse();
 }
 
 TEST(host_session_frame, request_made_by_paint_layout_runs_next_frame) {
