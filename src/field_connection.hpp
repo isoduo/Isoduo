@@ -62,9 +62,9 @@ struct FieldConnection : FieldDraft<Value, Handle> {
     // to, changes nothing; a refused value changes only the field's error, which the next accepted value restores.
     // `connecting`: a new source was just installed, so a value the field cannot hold still asks for a repaint.
     void sourceChanged(ComponentWrite& component, bool connecting = false);
-    // The immediate write of a kind without a draft, answering with the write's own result. The caller has admitted
-    // it and says where a throwing write stops the UI.
-    Result writeThrough(ComponentWrite& component, std::string_view where, const Change<Handle>& change);
+    // Lists retain the running writer and restore its execution flag even when application code stops the UI.
+    static Result writeThrough(ComponentWrite& component, std::string_view where, const Change<Handle>& change)
+        requires std::is_same_v<Handle, ListHandle>;
     // A user edit the caller has admitted: it becomes the draft, and an immediate write runs.
     Result edit(ComponentWrite& component, Value next);
     // The two halves of a text field's edit, around the change its edit session makes to the draft: a new draft

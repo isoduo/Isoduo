@@ -42,6 +42,8 @@ list(APPEND expected
   field_connection.listWriterReplacingItsSource
   field_connection.semanticListSelectionKeepsNestedCandidate
   handles.componentStoreKeepsSurvivorAddresses
+  removals.listSelectionRechecksAdmissionAfterReading
+  removals.completedListSelectionDoesNotRepaintPendingList
   sem01.typedInvokeAcrossCapture
   sem01.semanticInvokeAcrossCapture
   sem01.descriptionCannotRetargetDuringCapture

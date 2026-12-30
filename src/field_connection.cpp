@@ -12,6 +12,29 @@
 #include "rich_text.hpp"
 
 namespace isoduo::detail {
+namespace {
+using ListInstance = FieldInstance<ListConnection>;
+
+void refreshListSource(ComponentWrite& component) {
+    ReadConnection<std::optional<OptionValue>>::Reader read;
+    if (!component.inspectInstance(FieldPolicy<ListHandle>::readSite,
+            [&](const ComponentRead::Instance& instance, bool) -> Result {
+                const auto* field = instance.state<ListInstance>();
+                if (!field) throw std::logic_error("Component has no list state");
+                read = field->connection.source.hold();
+                return {};
+            })) return;
+    auto [latest, current] = std::exchange(read, {}).read(component, FieldPolicy<ListHandle>::readSite);
+    if (!latest || !current) return;
+    if (component.updateInstance(FieldPolicy<ListHandle>::readSite, [&](ComponentWrite::Instance& instance) -> Result {
+            auto* field = instance.state<ListInstance>();
+            if (!field) throw std::logic_error("Component has no list state");
+            field->connection.sourceValue = std::move(*latest);
+            field->connection.connected = true;
+            return {};
+        })) component.invalidate();
+}
+}
 // All field kinds refresh through this path after installation or a current notification.
 template <class Value, class Handle, class Write>
 void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& component, bool connecting) {
@@ -139,32 +162,55 @@ template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component, Source<Read> next) {
     // The source's subscription and reads run application code that may add components, which moves this one.
     UiState& ui = UiState::foundationOf(component);
-    const Id id = component.id();
     bool current = false;
     if (auto result = source.replace(component, std::move(next), "replaceSource: unsubscribe",
-            [](ComponentWrite& c) { fieldAt<Handle>(c).sourceChanged(c); }, &current); !result)
-        return result;
+            [](ComponentWrite& c) {
+                if constexpr (std::is_same_v<Handle, ListHandle>) refreshListSource(c);
+                else fieldAt<Handle>(c).sourceChanged(c);
+            }, &current); !result) return result;
     if (!current) return {};
-    this->connected = false;
-    // A list is not read once its subscribe has asked for its removal.
-    if (keepsDraft<Handle> || !ui.removalPending(id)) sourceChanged(component, true);
+    if constexpr (std::is_same_v<Handle, ListHandle>) {
+        if (component.updateInstance(FieldPolicy<ListHandle>::sourceConnection, [](ComponentWrite::Instance& instance) -> Result {
+                auto* field = instance.state<ListInstance>();
+                if (!field) throw std::logic_error("Component has no list state");
+                field->connection.connected = false;
+                return {};
+            })) refreshListSource(component);
+    } else {
+        this->connected = false;
+        sourceChanged(component, true);
+    }
     if (!ui.stopped()) return {};
     return {Status::failed, keepsDraft<Handle> ? u"Source read failed" : u""};
 }
 template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::writeThrough(ComponentWrite& component, std::string_view where,
-                                                            const Change<Handle>& change) {
-    if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        (void)component; (void)where; (void)change;
-        throw std::logic_error("A text field writes through its session");
-    } else {
+        const Change<Handle>& change) requires std::is_same_v<Handle, ListHandle> {
     UiState& ui = UiState::foundationOf(component);
-    const auto result = ui.callApplication(Stop{where}, std::array{&this->submitting},
-                                           retainApplication(this->immediate.hold(), change));
+    std::shared_ptr<Write> writer;
+    if (auto access = component.updateInstance(where, [&](ComponentWrite::Instance& instance) -> Result {
+            auto* state = instance.state<ListInstance>();
+            if (!state) throw std::logic_error("Component has no list state");
+            writer = state->connection.immediate.hold();
+            state->connection.submitting = true;
+            return {};
+        }); !access) return access;
+
+    struct Finish {
+        UiState& ui;
+        ComponentWrite& component;
+        std::string_view where;
+        ~Finish() {
+            // This is execution cleanup. A pending or stopped original may still carry the flag.
+            if (component.lifetime().expired()) return;
+            const UiState::ComponentBorrow borrow(ui, where);
+            if (auto* state = component.state<ListInstance>()) state->connection.submitting = false;
+        }
+    } finish{ui, component, where};
+    auto result = ui.callApplication(Stop{where}, std::array<bool*, 0>{}, retainApplication(writer, change));
     if (!result) return {Status::failed, u"Modification failed"};
     if (ui.stopped()) return {Status::failed, {}};
-    return *result;
-    }
+    return std::move(*result);
 }
 template <class Value, class Handle, class Write>
 Result FieldConnection<Value, Handle, Write>::edit(ComponentWrite& component, Value next) {
