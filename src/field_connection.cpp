@@ -121,7 +121,7 @@ void FieldConnection<Value, Handle, Write>::follow(ComponentWrite& component) {
         auto& field = static_cast<TextFieldState&>(*this);
         if (field.composing()) return;  // text being composed is a draft too
         field.rememberSource();
-        component.replaceRich(field.latestValue());
+        (void)component.replaceRich(field.latestValue());  // a removed field has nothing to follow
     } else {
         this->value = shownFor(this->sourceValue);
         this->origin = this->sourceValue;
@@ -232,17 +232,12 @@ Result FieldConnection<Value, Handle, Write>::writeThrough(ComponentWrite& compo
             return {};
         }); !access) return access;
 
-    struct Finish {
-        UiState& ui;
-        ComponentWrite& component;
-        std::string_view where;
-        ~Finish() {
-            // This is execution cleanup. A pending or stopped original may still carry the flag.
-            ui.cleanUpInstance(component, where, [](ComponentWrite::Instance& instance) {
-                if (auto* state = instance.state<ListInstance>()) state->connection.submitting = false;
-            });
-        }
-    } finish{ui, component, where};
+    const ScopeExit finish{[&] {
+        // This is execution cleanup. A pending or stopped original may still carry the flag.
+        ui.cleanUpInstance(component, where, [](ComponentWrite::Instance& instance) {
+            if (auto* state = instance.state<ListInstance>()) state->connection.submitting = false;
+        });
+    }};
     auto result = ui.callApplication(Stop{where}, std::array<bool*, 0>{}, retainApplication(writer, change));
     if (!result) return {Status::failed, u"Modification failed"};
     if (ui.stopped()) return {Status::failed, {}};
@@ -322,16 +317,11 @@ Result FieldConnection<Value, Handle, Write>::submit(ComponentWrite& component, 
     if (!writer) return ui.notify();
 
     const auto result = [&] {
-        struct Finish {
-            UiState& ui;
-            ComponentWrite& component;
-            std::string_view site;
-            ~Finish() {
-                ui.cleanUpInstance(component, site, [](ComponentWrite::Instance& instance) {
-                    if (auto* state = instance.state<Instance>()) state->connection.submitting = false;
-                });
-            }
-        } finish{ui, component, site};
+        const ScopeExit finish{[&] {
+            ui.cleanUpInstance(component, site, [](ComponentWrite::Instance& instance) {
+                if (auto* state = instance.state<Instance>()) state->connection.submitting = false;
+            });
+        }};
         return ui.callApplication(Stop{site}, std::array{command ? &ui.invoking_ : nullptr},
                                   retainApplication(writer, *change));
     }();
@@ -385,16 +375,11 @@ Result FieldConnection<Value, Handle, Write>::useLatest(ComponentWrite& componen
             }); !access) return access;
 
         const auto result = [&] {
-            struct Finish {
-                UiState& ui;
-                ComponentWrite& component;
-                bool previous;
-                ~Finish() {
-                    ui.cleanUpInstance(component, "useLatest: finish edit", [&](ComponentWrite::Instance& instance) {
-                        if (auto* field = TextFieldState::from(instance)) field->submitting = previous;
-                    });
-                }
-            } finish{ui, component, wasSubmitting};
+            const ScopeExit finish{[&] {
+                ui.cleanUpInstance(component, "useLatest: finish edit", [&](ComponentWrite::Instance& instance) {
+                    if (auto* field = TextFieldState::from(instance)) field->submitting = wasSubmitting;
+                });
+            }};
             using TextField = TypeModule<TextFieldHandle>;
             if (rich) {
                 auto value = latest;

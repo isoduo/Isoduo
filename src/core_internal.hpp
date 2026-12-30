@@ -59,6 +59,12 @@ Result admitCreation(UiState& state, const Component& component, std::string_vie
 // The type a creation's id is in use by while the creation is in progress: the component type's name, or "custom".
 std::string_view creationTypeName(ComponentKind kind);
 // UI-thread-owned components addressed by logical IDs, never visual part paths.
+// Runs `run` when the scope ends, however it ends. It runs in a destructor, so it must not throw.
+template <class Run> struct ScopeExit {
+    Run run;
+    ~ScopeExit() { run(); }
+};
+
 class UiState {
     friend class isoduo::TestingSession;
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
@@ -594,7 +600,7 @@ public:
     static Result writingSupport(const Component& component);
     // Owner replaces a field's content: composition, history and display offset start over.
     void modal(bool active) { modal_ = active; if (active) { closePopup(); closeMenu(); } hoverClear(); refreshTooltips(); }
-    void replaceRich(const ComponentIdentity& identity, RichText value);  // owner refresh of a text field: text and a rich field's spans
+    Result replaceRich(const ComponentIdentity& identity, RichText value);  // owner refresh of a text field: text and a rich field's spans
     // Rich text (Component::rich fields; others answer notSupported). These edits are for no typed handle (the semantic
     // layer, Ctrl+B/I/U and any menu) and run the typed handle's declarations (components/text_field.cpp).
     Result setRichValue(std::string_view id, RichText value);

@@ -133,7 +133,7 @@ template <> struct TypeModule<TextFieldHandle> {
                         latest = text.latestValue();
                         return {};
                     }); !access) return access;
-                c.replaceRich(std::move(latest));
+                if (auto access = c.replaceRich(std::move(latest)); !access) return access;
                 if (auto access = updateText(c, "TextFieldHandle::resetToSource", [](TextFieldState& text) {
                         text.rememberSource();
                     }); !access) return access;

@@ -327,11 +327,11 @@ Result ComponentWrite::editKey(KeyPress key) {
     if (!hasInstance()) return missingComponent();
     return ui_.editKey(key);
 }
-void ComponentWrite::replaceRich(RichText value) {
-    if (!hasInstance()) return;
+Result ComponentWrite::replaceRich(RichText value) {
+    if (!hasInstance()) return missingComponent();
     UiState::OperationScope scope(&ui_);
-    if (!hasInstance()) return;
-    ui_.replaceRich(*identity_, std::move(value));
+    if (!hasInstance()) return missingComponent();
+    return ui_.replaceRich(*identity_, std::move(value));
 }
 bool ComponentWrite::scrollLinesTo(unsigned first) {
     if (!hasInstance()) return false;

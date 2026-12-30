@@ -310,7 +310,7 @@ public:
     Result pasteClipboard();                             // paste what the clipboard holds
     Result deleteSelection();                            // Delete: the selection, nothing when there is none
     Result editKey(KeyPress key);                        // the keys a text field takes
-    void replaceRich(RichText value);                    // the owner's refresh: text and a rich field's styles, history dropped
+    Result replaceRich(RichText value);                  // the owner's refresh: text and a rich field's styles, history dropped
     bool scrollLinesTo(unsigned first);                  // clamps; true when the position changed
     void settleLines(TextFieldView& view, int textSize, int width);  // arrange hands over its lines, gets view.first back
     void setBlurCallback(std::function<void()> callback);  // empty removes it

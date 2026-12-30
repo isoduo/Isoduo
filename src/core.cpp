@@ -1184,17 +1184,12 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
         }
 
         const auto answer = [&] {
-            struct Finish {
-                UiState& ui;
-                const std::vector<Flag>& flags;
-                std::string_view site;
-                ~Finish() {
-                    for (const auto& flag : flags)
-                        ui.cleanUpInstance(flag.identity, site, [&](ComponentWrite::Instance& instance) {
-                            flag.mark(instance, false);
-                        });
-                }
-            } finish{*this, flags, site};
+            const ScopeExit finish{[&] {
+                for (const auto& flag : flags)
+                    cleanUpInstance(flag.identity, site, [&](ComponentWrite::Instance& instance) {
+                        flag.mark(instance, false);
+                    });
+            }};
             for (const auto& flag : flags)
                 cleanUpInstance(flag.identity, site, [&](ComponentWrite::Instance& instance) {
                     if (!flag.mark(instance, true)) throw std::logic_error("Component has no field state");

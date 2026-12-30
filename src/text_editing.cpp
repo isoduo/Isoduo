@@ -61,16 +61,12 @@ Result UiState::submitField(ComponentWrite& component, bool command) {
     if (!writer) return notify();
 
     const auto result = [&] {
-        struct Finish {
-            UiState& ui;
-            const ComponentIdentity& identity;
-            ~Finish() {
-                // Execution cleanup is required even when the original is pending or the UI stopped.
-                ui.cleanUpInstance(identity, "submitField: finish write", [](ComponentWrite::Instance& instance) {
-                    if (auto* field = TextFieldState::from(instance)) field->submitting = false;
-                });
-            }
-        } finish{*this, identity};
+        const ScopeExit finish{[&] {
+            // Execution cleanup is required even when the original is pending or the UI stopped.
+            cleanUpInstance(identity, "submitField: finish write", [](ComponentWrite::Instance& instance) {
+                if (auto* field = TextFieldState::from(instance)) field->submitting = false;
+            });
+        }};
         return callApplication(Stop{site}, std::array{command ? &invoking_ : nullptr}, [&] {
             if (const auto* rich = std::get_if<RichTextWrite>(&writer->callback))
                 return (*rich)(std::get<Change<TextFieldHandle, RichText>>(*change));
@@ -97,17 +93,21 @@ Result UiState::submitField(ComponentWrite& component, bool command) {
     auto notification = notify();
     return notification ? *result : notification;
 }
-void UiState::replaceRich(const ComponentIdentity& identity, RichText rich) {
+Result UiState::replaceRich(const ComponentIdentity& identity, RichText rich) {
     OperationScope operation(this);
-    if (!inspectOriginalInstance(identity, "replaceRich: validate", [&](const ComponentRead::Instance& instance, bool) -> Result {
+    if (auto access = inspectOriginalInstance(identity, "replaceRich: validate", [&](const ComponentRead::Instance& instance, bool) -> Result {
             if (!TextFieldState::from(instance) || !validTextValue(*find(identity.id_), rich.text))
                 return {Status::invalidValue, u"Invalid owner refresh"};
             return {};
-        })) throw std::invalid_argument("Invalid owner refresh");
+        }); !access) {
+        if (access.status != Status::invalidValue) return access;  // the component is gone, or the UI stopped
+        throw std::invalid_argument("Invalid owner refresh");
+    }
     if (composing_ == identity.id_) compositionCancel();
     cleanUpInstance(identity, "replaceRich: refresh", [&](ComponentWrite::Instance& instance) {
         TextFieldState::at(instance).refresh(std::move(rich));
     });
+    return {};
 }
 
 // ---- The semantic tree's reads: no diagnostic, and no operation scope, so nothing is captured or committed.
