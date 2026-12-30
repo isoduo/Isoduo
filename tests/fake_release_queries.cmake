@@ -1,0 +1,22 @@
+cmake_minimum_required(VERSION 3.25)
+
+# Stand-in for the GitHub CLI's three eligibility queries. DATA holds one file
+# of rows per query and EXPECTED is the only commit it knows runs for.
+set(endpoint "")
+math(EXPR last_arg "${CMAKE_ARGC} - 1")
+foreach(index RANGE "${last_arg}")
+  if(CMAKE_ARGV${index} STREQUAL "--paginate")
+    math(EXPR next "${index} + 1")
+    set(endpoint "${CMAKE_ARGV${next}}")
+  endif()
+endforeach()
+if(endpoint STREQUAL "repos/owner/project/tags?per_page=100")
+  set(query tags)
+elseif(endpoint STREQUAL "repos/owner/project/releases?per_page=100")
+  set(query releases)
+elseif(endpoint STREQUAL "repos/owner/project/actions/runs?head_sha=${EXPECTED}&event=push&branch=main&per_page=100")
+  set(query runs)
+else()
+  message(FATAL_ERROR "Eligibility must be asked about ${EXPECTED}, got '${endpoint}'")
+endif()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E cat "${DATA}/${query}" COMMAND_ERROR_IS_FATAL ANY)

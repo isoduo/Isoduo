@@ -1,4 +1,5 @@
 include_guard()
+include("${CMAKE_CURRENT_LIST_DIR}/StressPromotion.cmake")
 
 function(verification_exception out id preset)
   if(id STREQUAL "package_cross_compiler" AND
@@ -61,7 +62,6 @@ function(plan_check id group preset impact)
 endfunction()
 
 function(verification_plan)
-  set(groups core static-analysis windows linux rendering package-consumer)
   set(proposed "")
   set(checks "")
   set(table "")
@@ -107,6 +107,7 @@ function(verification_impacts)
 endfunction()
 
 function(verification_inventory)
+  set(groups core static-analysis windows linux rendering package-consumer)
   if(actual STREQUAL "full")
     ordinary_checks()
   endif()
@@ -116,8 +117,11 @@ function(verification_inventory)
     plan_check(source_tar_gz package-consumer linux-clang-release-core archive archive)
   endif()
 
-  # Candidate entries are supplied separately until stress checks are enabled.
+  # A release candidate lists both stress suites unless the caller names others.
   if(mode STREQUAL "release-candidate")
+    if(NOT DEFINED CANDIDATE_CHECKS)
+      stress_candidate_checks(CANDIDATE_CHECKS)
+    endif()
     foreach(entry IN LISTS CANDIDATE_CHECKS)
       if(NOT entry MATCHES "^([a-z0-9_-]+):([a-z-]+):((windows|linux)-[a-z-]+):(required|trial)$" OR
          NOT CMAKE_MATCH_2 IN_LIST groups)
@@ -126,7 +130,7 @@ function(verification_inventory)
       plan_check("${CMAKE_MATCH_1}" "${CMAKE_MATCH_2}" "${CMAKE_MATCH_3}" candidate candidate-only "${CMAKE_MATCH_5}")
     endforeach()
   endif()
-  return(PROPAGATE proposed checks table)
+  return(PROPAGATE groups proposed checks table)
 endfunction()
 
 function(linux_display_independent_checks out)

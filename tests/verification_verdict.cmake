@@ -143,7 +143,11 @@ string(CONCAT archive_plan "{${identity}," [=[
     "source_zip@windows-clang-cl-release":{"id":"source_zip","configuration":"windows-clang-cl-release",
       "status":"required","scope":"archive","proposed":true,"actual":true,"reason":""},
     "source_tar_gz@linux-clang-release-core":{"id":"source_tar_gz","configuration":"linux-clang-release-core",
-      "status":"required","scope":"archive","proposed":true,"actual":true,"reason":""}
+      "status":"required","scope":"archive","proposed":true,"actual":true,"reason":""},
+    "uia-stress@windows-clang-cl-release":{"id":"uia-stress","configuration":"windows-clang-cl-release",
+      "status":"trial","scope":"candidate-only","proposed":true,"actual":true,"reason":""},
+    "clipboard_stress@windows-clang-cl-release":{"id":"clipboard_stress","configuration":"windows-clang-cl-release",
+      "status":"trial","scope":"candidate-only","proposed":true,"actual":true,"reason":""}
   }}]=])
 file(WRITE "${PLAN}" "${archive_plan}")
 file(SHA256 "${PLAN}" digest)
@@ -155,7 +159,7 @@ function(expect_summary expected pattern)
   file(WRITE "${root}/outputs" "")
   file(REMOVE "${root}/verdict.json")
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DPLAN=${PLAN}" "-DRESULTS=${root}/results"
-    "-DPR_RUNS=${root}/runs.json"
+    "-DPR_RUNS=${root}/runs.json" "-DRECORD=${root}/no-record.json"
     "-DOUTPUT=${root}/verdict.json" -P "${ci}/ReportVerdict.cmake"
     RESULT_VARIABLE result ERROR_VARIABLE error)
   file(READ "${root}/summary" displayed)
@@ -177,7 +181,9 @@ function(expect_summary expected pattern)
   endif()
 endfunction()
 
-expect_summary(success "release-candidate")
+# Both unpromoted trials are reported, and their absence does not decide.
+expect_summary(success "release-candidate" "uia-stress [^\n]*trial [^\n]*missing"
+  "clipboard_stress [^\n]*trial [^\n]*missing")
 set(ENV{VERIFY_NEEDS} [[{"archives":{"result":"skipped"},"decide":{"result":"success"}}]])
 expect_summary(failure "archives.*skipped")
 set(ENV{VERIFY_DIGEST} stale)

@@ -1,0 +1,16 @@
+# A complete record for fixtures only. It is not promotion evidence.
+# One entry per first-attempt trial dispatch. Real run IDs exceed 32 bits.
+function(promotion_fixture out)
+  set(suites clipboard_stress uia-stress)
+  set(counts 3 5)
+  set(repeats 100 20)
+  foreach(suite count iterations IN ZIP_LISTS suites counts repeats)
+    set(entries "")
+    foreach(i RANGE 1 ${count})
+      list(APPEND entries "{\"revision\":\"0123456789abcdef0123456789abcdef0123456${i}\",\"run_id\":1789000000${i},\"attempt\":1,\"web\":${iterations},\"material\":${iterations}}")
+    endforeach()
+    list(JOIN entries "," joined)
+    set(${suite} "[${joined}]")
+  endforeach()
+  set("${out}" "{\"version\":1,\"clipboard_stress\":${clipboard_stress},\"uia-stress\":${uia-stress}}" PARENT_SCOPE)
+endfunction()

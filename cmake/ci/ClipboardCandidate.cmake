@@ -1,18 +1,5 @@
 include("${CMAKE_CURRENT_LIST_DIR}/CandidateIterations.cmake")
-include("${CMAKE_CURRENT_LIST_DIR}/VerificationRequest.cmake")
-
-function(clipboard_trial_request out)
-  verification_request()
-  set(identity "")
-  if(actual STREQUAL "candidate" AND "$ENV{RELEASE_DECISION}" STREQUAL "success"
-     AND "$ENV{GITHUB_ACTIONS}" STREQUAL "true" AND "$ENV{RUNNER_OS}" STREQUAL "Windows"
-     AND "$ENV{RUNNER_ENVIRONMENT}" STREQUAL "github-hosted")
-    string(JSON revision GET "${request}" revision)
-    string(JSON attempt GET "${request}" request_id)
-    set(identity "candidate/${revision}/${attempt}/windows-clang-cl-release")
-  endif()
-  set("${out}" "${identity}" PARENT_SCOPE)
-endfunction()
+include("${CMAKE_CURRENT_LIST_DIR}/CandidateDesktop.cmake")
 
 function(clipboard_trial_result out identity exit_code rows)
   if(NOT exit_code STREQUAL "0")

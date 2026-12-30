@@ -2,9 +2,11 @@ cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/VerificationRequest.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/VerificationVerdict.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/UiaStressInventory.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/CandidateDesktop.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/UiaOutcomeTable.cmake")
 
-# Invoked by a future advisory job after the existing release eligibility
-# check succeeds. The job must own a disposable interactive Windows VM.
+# Invoked by RunUiaCandidate.cmake after the release eligibility check
+# succeeds. The job must own a disposable interactive Windows VM.
 verification_request()
 if(NOT WIN32 OR NOT actual STREQUAL "candidate" OR NOT ELIGIBLE_REVISION STREQUAL "$ENV{GITHUB_SHA}"
    OR NOT ISOLATED_DESKTOP)
@@ -41,7 +43,8 @@ require_plan_field(STRING "${configuration}" checks "${check}" configuration)
 require_plan_field(STRING windows checks "${check}" group)
 require_plan_field(STRING windows checks "${check}" platform)
 require_plan_field(STRING candidate-only checks "${check}" scope)
-require_plan_field(STRING trial checks "${check}" status)
+stress_candidate_status(status)
+require_plan_field(STRING "${status}" checks "${check}" status)
 require_plan_field(BOOLEAN ON checks "${check}" proposed)
 require_plan_field(BOOLEAN ON checks "${check}" actual)
 
@@ -52,16 +55,20 @@ if(NOT source STREQUAL "commit=${revision};dirty=false"
    OR NOT cache MATCHES "CMAKE_CXX_COMPILER:[^=]+=[^;]*[/\\\\]clang-cl(\\.exe)?(;|$)")
   message(FATAL_ERROR "UIA stress needs a clean clang-cl Release build of ${revision}")
 endif()
-file(LOCK "$ENV{LOCALAPPDATA}/IsoduoCandidateDesktop.lock" GUARD PROCESS TIMEOUT 0
-  RESULT_VARIABLE lock)
-if(NOT lock STREQUAL "0" OR EXISTS "${EVIDENCE_DIR}")
-  message(FATAL_ERROR "Candidate desktop or evidence directory is already in use")
+lock_candidate_desktop()
+if(EXISTS "${EVIDENCE_DIR}")
+  message(FATAL_ERROR "Candidate evidence directory is already in use")
 endif()
 file(MAKE_DIRECTORY "${EVIDENCE_DIR}")
 
+# Fixtures stand in for CTest and launch the preflight through a script.
+if(NOT DEFINED UIA_CTEST)
+  set(UIA_CTEST "${CMAKE_CTEST_COMMAND}")
+endif()
+
 foreach(appearance IN ITEMS web material)
   set(test "^uia_${appearance}$")
-  execute_process(COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${BUILD_DIR}"
+  execute_process(COMMAND ${UIA_CTEST} --test-dir "${BUILD_DIR}"
     -C Release -R "${test}" --show-only=json-v1
     OUTPUT_VARIABLE inventory COMMAND_ERROR_IS_FATAL ANY)
   string(JSON count LENGTH "${inventory}" tests)
@@ -76,13 +83,16 @@ foreach(appearance IN ITEMS web material)
      OR NOT client MATCHES "/isoduo_uia_client\\.exe$" OR NOT host MATCHES "/isoduo_uia_host\\.exe$")
     message(FATAL_ERROR "CTest does not invoke the full UIA client for ${appearance}")
   endif()
-  execute_process(COMMAND "${client}" "${host}" "${appearance}" --preflight
+  uia_table_set("${TABLE}" ${appearance} 0 preflight interrupted)
+  execute_process(COMMAND ${UIA_CLIENT_LAUNCHER} "${client}" "${host}" "${appearance}" --preflight
     WORKING_DIRECTORY "${BUILD_DIR}" TIMEOUT 30 RESULT_VARIABLE result
     OUTPUT_FILE "${EVIDENCE_DIR}/${appearance}-preflight.log"
     ERROR_FILE "${EVIDENCE_DIR}/${appearance}-preflight.log")
   if(NOT result STREQUAL "0")
+    uia_table_set("${TABLE}" ${appearance} 0 preflight failed)
     message(FATAL_ERROR "UIA infrastructure preflight did not pass for ${appearance} (${result})")
   endif()
+  uia_table_set("${TABLE}" ${appearance} 0 preflight passed)
 endforeach()
 
 set(results "${EVIDENCE_DIR}/iterations")
@@ -93,10 +103,17 @@ foreach(appearance IN ITEMS web material)
     set(ENV{TEMP} "${directory}/tmp")
     set(ENV{TMP} "${directory}/tmp")
     file(WRITE "${directory}/started.txt" "${revision}\n${request_id}\n${configuration}\n${appearance}\n${iteration}\n")
-    execute_process(COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${BUILD_DIR}"
+    uia_table_set("${TABLE}" ${appearance} ${iteration} iteration interrupted)
+    execute_process(COMMAND ${UIA_CTEST} --test-dir "${BUILD_DIR}"
       -C Release -j 1 -R "^uia_${appearance}$" --no-tests=error --timeout 120 --verbose
       --output-junit "${directory}/ctest.xml" RESULT_VARIABLE result
       OUTPUT_FILE "${directory}/ctest.log" ERROR_FILE "${directory}/ctest.log")
+    uia_stress_log_outcomes("${directory}/ctest.log" "${appearance}" rows problem)
+    set(outcome failed)
+    if(result STREQUAL "0" AND problem STREQUAL "")
+      set(outcome passed)
+    endif()
+    uia_table_set("${TABLE}" ${appearance} ${iteration} iteration ${outcome} ${rows})
     if(result STREQUAL "0")
       validate_uia_stress_log("${directory}/ctest.log" "${appearance}")
       set(state passed)

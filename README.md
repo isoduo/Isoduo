@@ -841,6 +841,9 @@ A release is source only: the zip and tar.gz GitHub attaches to it. Its tag is `
    Otherwise it builds GitHub's source archive of the commit, which has no `.git`: on Windows, the Release core with
    its tests and then the full build; on Ubuntu, the `linux-clang-release-core` workflow. When both pass, it creates a draft
    release, which only people with write access can see.
+   The same run starts two Windows stress trials, clipboard and UI Automation. Until they are promoted, their results do
+   not decide the draft and the draft does not wait for them. See the
+   [release stress gate](docs/release-stress-gate.md).
 3. Complete real-machine verification on the draft commit before publishing. If a check fails, delete the draft.
 4. Update the draft summary, keep the commit and merged PRs, and press **Publish release**.
 5. Open a PR that bumps the patch of
