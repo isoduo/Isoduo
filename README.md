@@ -1128,7 +1128,8 @@ cases cover competing host claims, enforcement of UI-thread ownership, renderer
 diagnostics pushed from other threads while the owner drains the queue, and
 `Desktop::post` from a worker thread, including a rejected empty post. The post
 cases run under a private X11 server and without a session bus, so they do not
-cover the accessibility bridge.
+cover the accessibility bridge. They also render without llvmpipe's worker
+threads.
 Runner memory-layout errors in the controls are reported separately from
 the expected race. The CI artifact includes per-case timing, report output
 and the build revision. Use those timings to evaluate the cost on the same

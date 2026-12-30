@@ -300,7 +300,9 @@ LLVM records no line data for comments, declarations or code that the
 preprocessor removed. In a measured file, the policy reads the source to tell
 them apart. A changed code line in an `#if`, `#else` or `#elif` branch is
 `unavailable` when no line of that branch, including nested branches, has a
-record. This covers Windows-only code in the Linux measurement. Comments,
+record. This covers Windows-only code in the Linux measurement and debug-only
+code such as `#ifndef NDEBUG` blocks in the Release measurement. Under
+`enforce`, a change to either fails until a configuration measures it. Comments,
 directives and code outside conditional branches without a record stay not
 applicable.
 

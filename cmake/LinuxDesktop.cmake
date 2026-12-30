@@ -254,7 +254,10 @@ if(ISODUO_BUILD_TESTS)
       isoduo_thread_sanitizer_case(tsan_${name})
       # Without a session bus there is no accessibility bridge. Its GDBus thread lives in an
       # uninstrumented GLib, where ThreadSanitizer cannot see the locks and reports false races.
-      set_property(TEST tsan_${name} APPEND PROPERTY ENVIRONMENT "DBUS_SESSION_BUS_ADDRESS=disabled:")
+      # llvmpipe's raster threads run inside uninstrumented Mesa and cause the same false
+      # reports, so render on the calling thread.
+      set_property(TEST tsan_${name} APPEND PROPERTY ENVIRONMENT
+        "DBUS_SESSION_BUS_ADDRESS=disabled:" "LP_NUM_THREADS=0")
     endforeach()
   endif()
   add_executable(isoduo_linux_failure_prompt tests/linux_failure_prompt.cpp)
