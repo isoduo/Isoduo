@@ -1362,18 +1362,24 @@ Result detail::UiState::availableOption(std::string_view id, const OptionValue& 
     }
     return result;
 }
-Result detail::UiState::writable(std::string_view id, TextFieldState*& field, std::string_view usageOperation) {
+Result detail::UiState::writable(std::string_view id, std::string_view usageOperation) {
     if (auto result = available(id); !result) return result;
-    auto* state = textState(id);
-    if (!state) return {Status::invalidValue, u"Component is not a text field"};
-    if (find(id)->readOnly) return {Status::readOnly, u"Field is read-only"};
-    if (!state->writable(confirmationGroups_.hasMember(id))) {
+    bool missingWriteTiming = false;
+    const auto identity = identityOf(*find(id));
+    auto result = inspectOriginalInstance(identity, "writable", [&](const ComponentRead::Instance& instance, bool readOnly) -> Result {
+        const auto* state = TextFieldState::from(instance);
+        if (!state) return {Status::invalidValue, u"Component is not a text field"};
+        if (readOnly) return {Status::readOnly, u"Field is read-only"};
+        missingWriteTiming = !state->writable(confirmationGroups_.hasMember(id));
+        if (!missingWriteTiming && (state->composing() || dispatching_))
+            return {Status::busy, u"An operation is already in progress"};
+        return {};
+    });
+    if (missingWriteTiming) {
         constexpr auto message = u"Connect an explicit write timing before editing";
         return usageOperation.empty() ? Result{Status::invalidValue, message} : rejectUsage(usageOperation, message, id);
     }
-    if (state->composing() || dispatching_) return {Status::busy, u"An operation is already in progress"};
-    field = state;
-    return {};
+    return result;
 }
 // Every content change funnels through here so history, value mirror and notification agree.
 Result detail::UiState::replaceSelection(std::string_view id, std::u16string_view insertion) {
@@ -1381,10 +1387,15 @@ Result detail::UiState::replaceSelection(std::string_view id, std::u16string_vie
     OperationScope operation(this, true);
     if (auto access = operation.beginForComponent(target); !access) return access;
     if (auto access = componentAdmission(target); !access) return access;
-    const auto identity = identityOf(*find(target));
+    return replaceSelection(identityOf(*find(target)), insertion);
+}
+Result detail::UiState::replaceSelection(const ComponentIdentity& identity, std::u16string_view insertion) {
+    OperationScope operation(this, true);
+    if (auto access = operation.beginForComponent(identity.id_); !access) return access;
+    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
     unsigned first = 0, last = 0;
-    if (auto access = withComponentRead(identity, "replaceSelection", [&](const Component&) -> Result {
-            const auto& session = std::as_const(*this).textState(target)->editing();
+    if (auto access = inspectOriginalInstance(identity, "replaceSelection", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto& session = TextFieldState::from(instance)->editing();
             first = session.begin();
             last = session.end();
             return {};
@@ -1394,8 +1405,9 @@ Result detail::UiState::replaceSelection(std::string_view id, std::u16string_vie
 Result detail::UiState::replaceRange(const ComponentIdentity& identity, unsigned first, unsigned last,
                                     std::u16string_view insertion, const std::vector<StyleSpan>* insertedSpans) {
     std::u16string next;
-    if (auto access = withComponentRead(identity, "replaceRange", [&](const Component&) -> Result {
-            next = std::as_const(*this).textState(identity.id_)->editing().text;
+    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    if (auto access = inspectOriginalInstance(identity, "replaceRange", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            next = TextFieldState::from(instance)->editing().text;
             next.replace(first, last - first, insertion);
             return validateTextValue(identity.id_, next, {});
         }); !access) return access;
@@ -1414,23 +1426,23 @@ Result detail::UiState::commitReplacement(const ComponentIdentity& identity, uns
                                           std::u16string next, const std::vector<StyleSpan>* insertedSpans,
                                           std::optional<Selection> undoSelection) {
     bool changed = false;
-    if (auto access = withComponentWrite(identity, "commitReplacement", [&](Component&) -> Result {
-            auto& field = *textState(identity.id_);
+    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    ComponentWrite write(*this, *find(identity.id_));
+    if (auto access = write.updateInstance("commitReplacement", [&](ComponentWrite::Instance& instance) -> Result {
+            auto& field = *TextFieldState::from(instance);
             changed = field.applyReplacement(first, last, length, std::move(next), insertedSpans, undoSelection);
             return {};
         }); !access) return access;
-    if (!changed) return {};
-    ComponentWrite write(*this, *find(identity.id_));
-    return TextFieldState::writeDraft(write);
+    return changed ? TextFieldState::writeDraft(write) : Result{};
 }
 bool detail::UiState::isRich(std::string_view id) const {
     auto* state = textState(id);
     return state && state->isRich();
 }
-Result detail::UiState::richWritable(std::string_view id, TextFieldState*& field, std::string_view usageOperation) {
+Result detail::UiState::richWritable(std::string_view id, std::string_view usageOperation) {
     if (auto result = available(id); !result) return result;
     if (!isRich(id)) return {Status::notSupported, u"Not a rich text field"};
-    return writable(id, field, usageOperation);
+    return writable(id, usageOperation);
 }
 Result detail::UiState::notify() {
     if (stopped()) return {Status::failed, {}};
@@ -1451,8 +1463,7 @@ Result detail::UiState::textInput(std::u16string_view text) {
     if (text.empty()) return {};
     // Keyboard commands handle Enter and Tab. A text event is one printable insertion.
     if (!validSingleLine(text, text.size())) return {Status::invalidValue, u"Invalid typed text"};
-    TextFieldState* field = nullptr;
-    if (auto result = writable(focus_, field); !result) return result;
+    if (auto result = writable(focus_); !result) return result;
     return replaceSelection(focus_, text);
 }
 Query<std::u16string> pasteAsSingleLine(std::u16string_view text) noexcept {
@@ -1745,14 +1756,16 @@ Result detail::UiState::compositionUpdate(std::u16string preedit, unsigned caret
     OperationScope operation(this);
     if (!composing_.empty()) if (auto result = available(composing_); !result) return result;
     if (composing_.empty()) {
-        TextFieldState* field = nullptr;
-        if (auto result = writable(focus_, field); !result) return result;
+        if (auto result = writable(focus_); !result) return result;
         pendingClipboard_.reset();
         ++textSession_;
         composing_ = focus_;
     }
-    fieldAt<TextFieldHandle>(composing_).updateComposition(std::move(preedit), caret);
-    return {};
+    ComponentWrite write(*this, *find(composing_));
+    return write.updateInstance("compositionUpdate", [&](ComponentWrite::Instance& instance) -> Result {
+        TextFieldState::from(instance)->updateComposition(std::move(preedit), caret);
+        return {};
+    });
 }
 Result detail::UiState::compositionCommit(std::u16string_view text, unsigned before, unsigned after) {
     OperationScope operation(this);
@@ -1760,19 +1773,29 @@ Result detail::UiState::compositionCommit(std::u16string_view text, unsigned bef
     if (auto result = available(target); !result) return result;
     compositionCancel();
     if (!textState(target)) return {Status::invalidValue, u"No text field can receive composition"};
-    TextFieldState* field = nullptr;
-    if (auto result = writable(target, field); !result) return result;
+    if (auto result = writable(target); !result) return result;
     if (!validSingleLine(text, text.size())) return {Status::invalidValue, u"Invalid input method text"};
-    const auto& session = field->editing();
-    if (before > session.begin() || after > session.text.size() - session.end())
-        return {Status::invalidValue, u"Input method replacement exceeds the surrounding text"};
+    const auto identity = identityOf(*find(target));
+    unsigned first = 0, last = 0;
+    if (auto access = inspectOriginalInstance(identity, "compositionCommit", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto& session = TextFieldState::from(instance)->editing();
+            if (before > session.begin() || after > session.text.size() - session.end())
+                return {Status::invalidValue, u"Input method replacement exceeds the surrounding text"};
+            first = session.begin() - before;
+            last = session.end() + after;
+            return {};
+        }); !access) return access;
     if (text.empty() && !before && !after) return {};
-    return replaceRange(identityOf(*find(target)), session.begin() - before, session.end() + after, text, nullptr);
+    return replaceRange(identity, first, last, text, nullptr);
 }
 Result detail::UiState::compositionCancel() {
     OperationScope operation(this);
     if (composing_.empty()) return {};
-    fieldAt<TextFieldHandle>(composing_).cancelComposition();
+    if (const auto* component = find(composing_)) {
+        cleanUpInstance(identityOf(*component), "compositionCancel", [](ComponentWrite::Instance& instance) {
+            if (auto* field = TextFieldState::from(instance)) field->cancelComposition();
+        });
+    }
     composing_.clear();
     return {};
 }
@@ -1915,10 +1938,9 @@ Result detail::UiState::editKey(KeyPress key) {
         const bool forward = key.key == Key::right || key.key == Key::del;
         if (key.key == Key::left || key.key == Key::right)
             return move(editor.wordStop(session.selection.caret, forward, dictionary()));
-        TextFieldState* field = nullptr;
-        if (auto result = writable(focus_, field); !result) return result;
+        if (auto result = writable(focus_); !result) return result;
         if (session.begin() == session.end())
-            editor.select(session.selection.caret, field->wordStop(session.selection.caret, forward, dictionary()));
+            editor.select(session.selection.caret, editor.wordStop(session.selection.caret, forward, dictionary()));
         if (session.begin() == session.end()) return {};
         return replaceSelection(focus_, u"");
     }
@@ -1948,14 +1970,12 @@ Result detail::UiState::editKey(KeyPress key) {
         return multi ? moveLines(focus_, key.key == Key::pageUp ? -1 : 1, find(focus_)->visibleLines, key.shift) : Result{};
     case Key::enter: {
         if (!find(focus_)->multiline) return {};
-        TextFieldState* field = nullptr;
-        if (auto result = writable(focus_, field); !result) return result;
+        if (auto result = writable(focus_); !result) return result;
         return replaceSelection(focus_, u"\n");
     }
     case Key::backspace:
     case Key::del: {
-        TextFieldState* field = nullptr;
-        if (auto result = writable(focus_, field); !result) return result;
+        if (auto result = writable(focus_); !result) return result;
         if (session.begin() == session.end())
             editor.select(session.selection.caret, step(session.text, session.selection.caret, key.key == Key::del ? 1 : -1));
         return deleteSelection(focus_);  // the Delete menu item runs the same path

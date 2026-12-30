@@ -380,8 +380,8 @@ Result detail::UiState::menuText(std::u16string_view text) {
 }
 Result detail::UiState::deleteSelection(std::string_view id) {
     OperationScope operation(this);
-    TextFieldState* field = nullptr;
-    if (auto result = writable(id, field); !result) return result;
+    if (auto result = writable(id); !result) return result;
+    const auto* field = std::as_const(*this).textState(id);
     if (field->editing().begin() == field->editing().end()) return {};
     return replaceSelection(id, u"");
 }

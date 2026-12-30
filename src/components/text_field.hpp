@@ -496,13 +496,10 @@ template <> struct TypeModule<TextFieldHandle> {
             },
             [&next](ComponentWrite& c) -> Result {
                 // The shared field engine still owns source installation and callback lifetime.
-                auto* state = c.state<State>();
-                if (!state) throw std::logic_error("Component has no field state");
-                auto& text = state->connection;
                 if (auto* plain = std::get_if<Source<std::u16string>>(&next))
-                    return text.connect(c, {[read = std::move(plain->read)] { return RichText{read(), {}}; },
+                    return TextFieldState::connect(c, {[read = std::move(plain->read)] { return RichText{read(), {}}; },
                                             std::move(plain->subscribe)});
-                return text.connect(c, std::move(std::get<Source<RichText>>(next)));
+                return TextFieldState::connect(c, std::move(std::get<Source<RichText>>(next)));
             }};
     }
     // The engine's write connection of this field, after the checks of the field's own.

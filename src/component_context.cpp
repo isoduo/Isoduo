@@ -174,14 +174,12 @@ const WordBreaker& ComponentRead::dictionary() const { return ui_.dictionary(); 
 Result ComponentRead::writableText(std::string_view usageOperation) const {
     if (!hasInstance()) return missingComponent();
     const Id target = id();
-    TextFieldState* state = nullptr;
-    return ui_.writable(target, state, usageOperation);
+    return ui_.writable(target, usageOperation);
 }
 Result ComponentRead::writableRichText(std::string_view usageOperation) const {
     if (!hasInstance()) return missingComponent();
     const Id target = id();
-    TextFieldState* state = nullptr;
-    return ui_.richWritable(target, state, usageOperation);
+    return ui_.richWritable(target, usageOperation);
 }
 Result ComponentRead::validateTextValue(std::u16string_view value, std::string_view usageOperation) const {
     if (!hasInstance()) return missingComponent();
@@ -305,8 +303,7 @@ Result ComponentWrite::commitStyle(std::vector<StyleSpan> spans) {
     if (!hasInstance()) return missingComponent();
     UiState::OperationScope scope(&ui_);
     if (!hasInstance()) return missingComponent();
-    const Id target = id();
-    return ui_.commitStyle(target, std::move(spans));
+    return ui_.commitStyle(*identity_, std::move(spans));
 }
 Result ComponentWrite::writeSelection(ClipboardAction action) {
     if (!hasInstance()) return missingComponent();
@@ -334,7 +331,7 @@ void ComponentWrite::replaceRich(RichText value) {
     if (!hasInstance()) return;
     UiState::OperationScope scope(&ui_);
     if (!hasInstance()) return;
-    const Id target = id(); ui_.replaceRich(target, std::move(value));
+    ui_.replaceRich(*identity_, std::move(value));
 }
 bool ComponentWrite::scrollLinesTo(unsigned first) {
     if (!hasInstance()) return false;

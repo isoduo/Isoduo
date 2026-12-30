@@ -21,8 +21,14 @@ const TextFieldState* UiState::textState(std::string_view id) const {
     return TextFieldState::from(readInstance(id));
 }
 bool UiState::textComposing(std::string_view id) const {
-    const auto* field = TextFieldState::from(readInstance(id));
-    return field && field->composing();
+    bool composing = false;
+    if (const auto* component = find(id))
+        inspectOriginalInstance(identityOf(*component), "textComposing", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto* field = TextFieldState::from(instance);
+            composing = field && field->composing();
+            return {};
+        });
+    return composing;
 }
 
 // ---- Whole edits. For no typed handle (the semantic tree, useLatest): the semantic channel, so no usage diagnostic.
@@ -66,9 +72,9 @@ Result UiState::submitField(ComponentWrite& component, bool command) {
             const ComponentIdentity& identity;
             ~Finish() {
                 // Execution cleanup is required even when the original is pending or the UI stopped.
-                if (!ui.sameInstance(identity)) return;
-                const auto borrow = ui.borrowComponent("submitField: finish write");
-                TextFieldState::from(ui.writeInstance(identity.id_))->submitting = false;
+                ui.cleanUpInstance(identity, "submitField: finish write", [](ComponentWrite::Instance& instance) {
+                    TextFieldState::from(instance)->submitting = false;
+                });
             }
         } finish{*this, identity};
         return callApplication(Stop{site}, std::array{command ? &invoking_ : nullptr}, [&] {
@@ -97,20 +103,17 @@ Result UiState::submitField(ComponentWrite& component, bool command) {
     auto notification = notify();
     return notification ? *result : notification;
 }
-void UiState::replaceRich(std::string_view id, RichText rich) {
+void UiState::replaceRich(const ComponentIdentity& identity, RichText rich) {
     OperationScope operation(this);
-    const auto* component = find(id);
-    if (!component) throw std::invalid_argument("Invalid owner refresh");
-    const auto identity = identityOf(*component);
-    {
-        const auto borrow = borrowComponent("replaceRich: validate");
-        if (!TextFieldState::from(readInstance(identity.id_)) || !validTextValue(*component, rich.text))
-            throw std::invalid_argument("Invalid owner refresh");
-    }
+    if (!inspectOriginalInstance(identity, "replaceRich: validate", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            if (!TextFieldState::from(instance) || !validTextValue(*find(identity.id_), rich.text))
+                return {Status::invalidValue, u"Invalid owner refresh"};
+            return {};
+        })) throw std::invalid_argument("Invalid owner refresh");
     if (composing_ == identity.id_) compositionCancel();
-    if (!sameInstance(identity)) return;
-    const auto borrow = borrowComponent("replaceRich: refresh");
-    TextFieldState::from(writeInstance(identity.id_))->refresh(std::move(rich));
+    cleanUpInstance(identity, "replaceRich: refresh", [&](ComponentWrite::Instance& instance) {
+        TextFieldState::from(instance)->refresh(std::move(rich));
+    });
 }
 
 // ---- The semantic tree's reads: no diagnostic, and no operation scope, so nothing is captured or committed.
@@ -175,8 +178,10 @@ Result UiState::selectPointer(std::string_view id, unsigned anchor, unsigned car
     if (auto access = available(target); !access) return access;
     const auto identity = identityOf(*find(target));
     if (auto result = performDeclared(identity, TextFieldModule::select(anchor, caret)); !result) return result;
-    return withComponentWrite(identity, "selectPointer: affinity", [&](Component&) -> Result {
-        TextFieldState::from(writeInstance(target))->placeCaret(caret, upstream);
+    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    ComponentWrite write(*this, *find(target));
+    return write.updateInstance("selectPointer: affinity", [&](ComponentWrite::Instance& instance) -> Result {
+        TextFieldState::from(instance)->placeCaret(caret, upstream);
         return {};
     });
 }
@@ -251,7 +256,7 @@ Result UiState::writeSelection(const ComponentIdentity& identity, ClipboardActio
     if (action != ClipboardAction::cut) return {};
     if (auto access = continueTextIntent(intent, true); !access) return access;
     if (generation != clipboardGeneration_) return {Status::busy, u"Clipboard has changed"};
-    return replaceSelection(target, u"");
+    return replaceSelection(intent.identity, u"");
 }
 Result UiState::pasteClipboard(std::string_view id) {
     const Id target(id);
@@ -287,19 +292,27 @@ Result UiState::pasteClipboard(std::string_view id) {
         if (stopped()) return {Status::failed, {}};
         if (auto access = revalidate(); !access) return access;
     }
-    return applyClipboard(target, *content.get(), payload ? std::string_view(*payload.get()) : std::string_view{});
+    return applyClipboard(intent.identity, *content.get(), payload ? std::string_view(*payload.get()) : std::string_view{});
 }
 // The private payload must describe the same text as its plain representation.
-Result UiState::applyClipboard(std::string_view id, std::u16string_view text, std::string_view payload) {
-    if (!payload.empty() && isRich(id)) {
+Result UiState::applyClipboard(const ComponentIdentity& identity, std::u16string_view text, std::string_view payload) {
+    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    if (!payload.empty() && isRich(identity.id_)) {
         auto rich = parseRichPayload(payload);
         if (rich && rich->text == normalizePaste(text, u'\n')) {
-            TextFieldState* field = nullptr;
-            if (auto result = writable(id, field); !result) return result;
-            return replaceRange(identityOf(*find(id)), field->editing().begin(), field->editing().end(), rich->text, &rich->spans);
+            if (auto result = writable(identity.id_); !result) return result;
+            unsigned first = 0, last = 0;
+            if (auto access = inspectOriginalInstance(identity, "applyClipboard", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                    const auto& session = TextFieldState::from(instance)->editing();
+                    first = session.begin();
+                    last = session.end();
+                    return {};
+                }); !access) return access;
+            return replaceRange(identity, first, last, rich->text, &rich->spans);
         }
     }
-    return paste(id, text);
+    std::optional<std::u16string> insertion, next;
+    return performDeclared(identity, TextFieldModule::paste(text, insertion, next));
 }
 Result UiState::beginClipboard(TextIntent intent, ClipboardAction action, bool rich, ClipboardData data) {
     const auto request = ++nextClipboardRequest_;
@@ -317,8 +330,8 @@ Result UiState::completeClipboard(ClipboardDelivery delivery) {
     auto pending = *std::exchange(pendingClipboard_, std::nullopt);
     if (!delivery.result || pending.action == ClipboardAction::copy) return delivery.result;
     if (auto access = continueTextIntent(pending.intent, true); !access) return access;
-    if (pending.action == ClipboardAction::cut) return replaceSelection(pending.target, u"");
-    return applyClipboard(pending.target, delivery.data.text, delivery.data.rich);
+    if (pending.action == ClipboardAction::cut) return replaceSelection(pending.intent.identity, u"");
+    return applyClipboard(pending.intent.identity, delivery.data.text, delivery.data.rich);
 }
 
 // ---- Style and color. For no typed handle (the semantic tree, Ctrl+B/I/U and the context menu): the semantic channel.
@@ -337,8 +350,9 @@ Result UiState::setTypingStyle(std::string_view id, TextStyle style) {
     if (!component) return {Status::notFound, std::u16string(componentGone)};
     return performDeclared(identityOf(*component), TextFieldModule::setTypingStyle(style));
 }
-Result UiState::commitStyle(std::string_view id, std::vector<StyleSpan> spans) {
-    ComponentWrite write(*this, *find(id));
+Result UiState::commitStyle(const ComponentIdentity& identity, std::vector<StyleSpan> spans) {
+    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    ComponentWrite write(*this, *find(identity.id_));
     bool changed = false;
     if (auto access = write.updateInstance("commitStyle", [&](ComponentWrite::Instance& instance) -> Result {
             changed = TextFieldState::from(instance)->applyStyle(std::move(spans));
@@ -347,12 +361,23 @@ Result UiState::commitStyle(std::string_view id, std::vector<StyleSpan> spans) {
     return changed ? TextFieldState::writeDraft(write) : Result{};
 }
 std::optional<Color> UiState::namedColor(std::string_view id, std::string_view name) const {
-    const auto* state = TextFieldState::from(readInstance(id));
-    return state ? state->namedColor(name, presentation_.variant == ThemeVariant::dark()) : std::nullopt;
+    std::optional<Color> color;
+    if (const auto* component = find(id))
+        inspectOriginalInstance(identityOf(*component), "namedColor", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            if (const auto* field = TextFieldState::from(instance))
+                color = field->namedColor(name, presentation_.variant == ThemeVariant::dark());
+            return {};
+        });
+    return color;
 }
 std::vector<StyleSpan> UiState::visibleStyleSpans(std::string_view id) const {
-    const auto* state = TextFieldState::from(readInstance(id));
-    return state ? state->visibleStyleSpans() : std::vector<StyleSpan>{};
+    std::vector<StyleSpan> spans;
+    if (const auto* component = find(id))
+        inspectOriginalInstance(identityOf(*component), "visibleStyleSpans", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            if (const auto* field = TextFieldState::from(instance)) spans = field->visibleStyleSpans();
+            return {};
+        });
+    return spans;
 }
 }
 }

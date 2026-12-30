@@ -68,8 +68,12 @@ public:
     JustifyMethod justifyMethod() const;
     WritingMode writingMode() const;
     int verticalDigits() const;
-    const Component& operator*() const;
-    const Component* operator->() const { return &**this; }
+    bool readOnly() const;
+    bool enabled() const;
+    bool multiline() const;
+    bool rich() const;
+    unsigned visibleLines() const;
+    TextAlign textAlign() const;
 private:
     friend struct ComponentLayout;
     const Component& resolve() const;
@@ -360,6 +364,7 @@ int focusRingWidth(UiState& ui, const Appearance& appearance, float scale, const
 // a paragraph ended by an LF, scaled from DIP, never rounded up to a pixel when it is 0.
 int textRow(int lineHeight, double lineSpacing);
 int paragraphGap(const ComponentConfig& component, float scale);
+int paragraphGap(int spacing, float scale);
 // The alignment to draw now (#84): the component's own, except that the user's "justified text as left"
 // setting turns justify and distribute into left. Reads of the property itself stay unchanged.
 TextAlign drawnTextAlign(const ComponentConfig& component, const PresentationSettings& settings);

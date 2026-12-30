@@ -589,7 +589,7 @@ public:
     static Result writingSupport(const Component& component);
     // Owner replaces a field's content: composition, history and display offset start over.
     void modal(bool active) { modal_ = active; if (active) { closePopup(); closeMenu(); } hoverClear(); refreshTooltips(); }
-    void replaceRich(std::string_view id, RichText value);  // owner refresh of a text field: text and a rich field's spans
+    void replaceRich(const ComponentIdentity& identity, RichText value);  // owner refresh of a text field: text and a rich field's spans
     // Rich text (Component::rich fields; others answer notSupported). These edits are for no typed handle (the semantic
     // layer, Ctrl+B/I/U and any menu) and run the typed handle's declarations (components/text_field.cpp).
     Result setRichValue(std::string_view id, RichText value);
@@ -963,7 +963,7 @@ private:
     std::uint64_t nextClipboardRequest_ = 0;
     Result beginClipboard(TextIntent intent, ClipboardAction action, bool rich, ClipboardData data = {});
     Result writeSelection(const ComponentIdentity& identity, ClipboardAction action);
-    Result applyClipboard(std::string_view id, std::u16string_view text, std::string_view payload);
+    Result applyClipboard(const ComponentIdentity& identity, std::u16string_view text, std::string_view payload);
     std::shared_ptr<const WordBreaker> wordBreaker_;
     const WordBreaker& dictionary() const { return wordBreaker_ ? *wordBreaker_ : systemIcuBreaker(); }
     // The semantic tree's reads of a text field's words and paragraphs (text_editing.cpp): no diagnostic, no operation scope.
@@ -978,9 +978,10 @@ private:
     struct FocusMove { Id from, to; std::weak_ptr<void> previous; };
     std::vector<FocusMove> pendingFocus_;  // focus notifications queued behind the current one
     bool notifyingFocus_ = false;
-    Result writable(std::string_view id, TextFieldState*& field, std::string_view usageOperation = {});
-    Result richWritable(std::string_view id, TextFieldState*& field, std::string_view usageOperation = {});
+    Result writable(std::string_view id, std::string_view usageOperation = {});
+    Result richWritable(std::string_view id, std::string_view usageOperation = {});
     Result replaceSelection(std::string_view id, std::u16string_view insertion);
+    Result replaceSelection(const ComponentIdentity& identity, std::u16string_view insertion);
     // Replaces [first, last) of the text; insertedSpans (relative to the insertion) override the typing style.
     Result replaceRange(const ComponentIdentity& identity, unsigned first, unsigned last, std::u16string_view insertion,
                         const std::vector<StyleSpan>* insertedSpans);
@@ -988,7 +989,7 @@ private:
     Result commitReplacement(const ComponentIdentity& identity, unsigned first, unsigned last, unsigned length,
                              std::u16string next, const std::vector<StyleSpan>* insertedSpans,
                              std::optional<Selection> undoSelection = {});
-    Result commitStyle(std::string_view id, std::vector<StyleSpan> spans);
+    Result commitStyle(const ComponentIdentity& identity, std::vector<StyleSpan> spans);
     Result submitField(ComponentWrite& component, bool command);
     Result travel(std::string_view id, bool forward);
     Result editKey(KeyPress key);  // the keys a text field takes

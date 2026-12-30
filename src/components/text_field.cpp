@@ -332,8 +332,8 @@ public:
         int line = c.measure.lineHeight(p.textSize);
         auto semantics = c.describe();
         auto name = semantics.name;
-        if (component->readOnly) name += c.presentation().readOnlySuffix;
-        if (!component->enabled) name += c.presentation().disabledSuffix;
+        if (component.readOnly()) name += c.presentation().readOnlySuffix;
+        if (!component.enabled()) name += c.presentation().disabledSuffix;
         int caption = p.captionSize = std::max(1, p.textSize * 7 / 8);
         const int ring = read.focusRingWidth(c.appearance, c.scale);
         // The areas of the roles come from the appearance's adaptation of the text field, or from its public hook when it has
@@ -354,9 +354,9 @@ public:
         }
         auto description = block(c.measure, descriptionText, caption, probe.description.w);
         auto error = block(c.measure, semantics.error, caption, probe.error.w);
-        const int row = textRow(line, component->lineSpacing);
+        const int row = textRow(line, component.lineSpacing());
         // A fixed number of lines: every row, plus room for a paragraph gap between each pair of them.
-        const int editorHeight = component->multiline ? row * static_cast<int>(component->visibleLines) + paragraphGap(*component, c.scale) * static_cast<int>(component->visibleLines - 1) : row;
+        const int editorHeight = component.multiline() ? row * static_cast<int>(component.visibleLines()) + paragraphGap(component.paragraphSpacing(), c.scale) * static_cast<int>(component.visibleLines() - 1) : row;
         const TextFieldHeights heights{heightOf(label), heightOf(description), heightOf(error), editorHeight};
         p.textField = areas(heights);
         if (adapted) checkAreas(p.textField, heights, c.width);
@@ -365,7 +365,7 @@ public:
         anchor(label, p.textField.label); anchor(description, p.textField.description); anchor(error, p.textField.error);
         p.labelLines = std::move(label); p.descriptionLines = std::move(description); p.errorLines = std::move(error);
         p.bounds = {0, 0, c.width, p.textField.height};
-        if (component->multiline) { arrangeLines(c, line, row); return; }
+        if (component.multiline()) { arrangeLines(c, line, row); return; }
         std::u16string visibleText;
         std::uint64_t revision = 0, selectionChanges = 0;
         unsigned visibleCaret = 0, textAnchor = 0;
@@ -407,7 +407,7 @@ public:
         p.offset = offset;
         // Text that fits is placed by its alignment; text that does not fit scrolls from its start as before.
         // A single line is the last line of its paragraph, so justify leaves it left-aligned (#84).
-        const auto align = drawnTextAlign(*component, settings);
+        const auto align = drawnTextAlign(component.textAlign(), settings);
         if (p.run.width <= room && (align == TextAlign::center || align == TextAlign::right))
             p.shift = align == TextAlign::center ? std::max(0.f, (static_cast<float>(p.textField.editor.w) - p.run.width) / 2) : room - p.run.width;
     }
@@ -418,7 +418,7 @@ public:
         const auto read = c.read();
         auto& view = p.view;
         p.multiline = true;
-        view.visible = c.component->visibleLines; view.lineHeight = line; view.rowHeight = row;
+        view.visible = c.component.visibleLines(); view.lineHeight = line; view.rowHeight = row;
         const int bar = scaled(c.scale, 10), gap = scaled(c.scale, 4);
         const Rect editor = p.textField.editor;
         view.text = {editor.x, editor.y, std::max(0, editor.w - bar - gap), editor.h};
@@ -437,11 +437,11 @@ public:
                 return {};
             })) return;
         // Wrap and measure each rich run in its own face.
-        view.lines = wrapLines(c.measure, visibleText, p.textSize, wrapWidth, c.component->rich ? &styles : nullptr);
-        const auto align = drawnTextAlign(*c.component, read.settings());
+        view.lines = wrapLines(c.measure, visibleText, p.textSize, wrapWidth, c.component.rich() ? &styles : nullptr);
+        const auto align = drawnTextAlign(c.component.textAlign(), read.settings());
         // Rows: one per line, a paragraph gap after each hard line. Alignment: centered in the text area,
         // right-aligned to the wrap edge (which keeps the caret's slack free at the right).
-        const int paragraph = paragraphGap(*c.component, c.scale);
+        const int paragraph = paragraphGap(c.component.paragraphSpacing(), c.scale);
         int top = 0;
         for (std::size_t i = 0; i < view.lines.size(); ++i) {
             auto& item = view.lines[i];
@@ -454,7 +454,7 @@ public:
                 // added width, so the caret, hits, selection and the input method follow the drawn pieces. A rich
                 // line is also cut at every style boundary (no extra there), so each piece lies inside one style run.
                 if (auto stretched = justifyLine(c.measure, std::u16string_view(visibleText).substr(item.begin, item.end - item.begin), p.textSize, item.run,
-                                                  static_cast<float>(wrapWidth), c.component->justifyMethod, item.pieces.empty() ? nullptr : &item.pieces)) {
+                                                  static_cast<float>(wrapWidth), c.component.justifyMethod(), item.pieces.empty() ? nullptr : &item.pieces)) {
                     item.run = std::move(stretched->run);
                     item.segments = std::move(stretched->segments);
                     for (auto& piece : item.pieces) {  // a style run is drawn where its first piece starts and reaches the end of its last one

@@ -51,7 +51,12 @@ std::u16string LayoutRecord::value() const { return resolve().value; }
 JustifyMethod LayoutRecord::justifyMethod() const { return resolve().justifyMethod; }
 WritingMode LayoutRecord::writingMode() const { return resolve().writingMode; }
 int LayoutRecord::verticalDigits() const { return resolve().verticalDigits; }
-const Component& LayoutRecord::operator*() const { return resolve(); }
+bool LayoutRecord::readOnly() const { return resolve().readOnly; }
+bool LayoutRecord::enabled() const { return resolve().enabled; }
+bool LayoutRecord::multiline() const { return resolve().multiline; }
+bool LayoutRecord::rich() const { return resolve().rich; }
+unsigned LayoutRecord::visibleLines() const { return resolve().visibleLines; }
+TextAlign LayoutRecord::textAlign() const { return resolve().textAlign; }
 ComponentRead ComponentLayout::read() const { return ComponentRead(UiState::foundationOf(*this), component.resolve()); }
 ComponentSnapshot ComponentLayout::describe() const {
     auto snapshot = read().describe();
@@ -89,7 +94,10 @@ int textRow(int lineHeight, double lineSpacing) {
     return std::max(lineHeight, static_cast<int>(std::lround(lineHeight * lineSpacing)));
 }
 int paragraphGap(const ComponentConfig& component, float scale) {
-    return component.paragraphSpacing > 0 ? static_cast<int>(std::lround(component.paragraphSpacing * scale)) : 0;
+    return paragraphGap(component.paragraphSpacing, scale);
+}
+int paragraphGap(int spacing, float scale) {
+    return spacing > 0 ? static_cast<int>(std::lround(spacing * scale)) : 0;
 }
 bool ComponentPaint::hovered() const { return UiState::foundationOf(*this).hoverDrawn(placement.id, nullptr); }
 bool ComponentPaint::hovered(const OptionValue& item) const { return UiState::foundationOf(*this).hoverDrawn(placement.id, &item); }
