@@ -360,6 +360,10 @@ if(ISODUO_BUILD_DESKTOP)
     target_include_directories(isoduo_diagnostic_queue_tests PRIVATE src)
     target_link_libraries(isoduo_diagnostic_queue_tests PRIVATE isoduo_desktop)
     register_host_application_cases(diagnostic_queue isoduo_diagnostic_queue_tests)
+    add_test(NAME documented_diagnostic_selection COMMAND "${CMAKE_COMMAND}"
+      "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}" "-DCONFIG=$<CONFIG>"
+      "-DWINDOWS_OUTPUT=$<BOOL:${ISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT}>"
+      -P "${PROJECT_SOURCE_DIR}/tests/documented_diagnostic_selection.cmake")
     if(WIN32)
       option(ISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT "Enable the Windows diagnostic output trial" OFF)
       if(ISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT)

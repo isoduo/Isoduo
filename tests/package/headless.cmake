@@ -21,7 +21,10 @@ execute_process(COMMAND "${CMAKE_COMMAND}" -S "${SOURCE_DIR}/tests/package/headl
   COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${CMAKE_COMMAND}" --build "${headless_consumer}" --config "${BUILD_TYPE}" --parallel 2
   COMMAND_ERROR_IS_FATAL ANY)
+# The package step's report lists these scenarios by name.
+file(MAKE_DIRECTORY "${work}/nested-results")
 execute_process(COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${headless_consumer}" -C "${BUILD_TYPE}"
+  --output-junit "${work}/nested-results/headless-consumer.xml"
   --output-on-failure --no-tests=error COMMAND_ERROR_IS_FATAL ANY)
 
 # Repeat with the adapter and a consumer-owned GoogleTest dependency. The
@@ -37,10 +40,12 @@ if(NOT framework_count EQUAL 1)
 endif()
 set(assertion_consumer "${work}/assertion-consumer")
 execute_process(COMMAND "${CMAKE_COMMAND}" -S "${SOURCE_DIR}/tests/package/headless_consumer" -B "${assertion_consumer}"
-  ${options} "-DCMAKE_BUILD_TYPE=${BUILD_TYPE}" "-DIsoduo_DIR=${headless_prefix}/lib/cmake/Isoduo"
+  ${options} "-DCMAKE_C_COMPILER=${producer_CMAKE_C_COMPILER}" "-DCMAKE_BUILD_TYPE=${BUILD_TYPE}"
+  "-DIsoduo_DIR=${headless_prefix}/lib/cmake/Isoduo"
   "-DEXAMPLE=${SOURCE_DIR}/examples/headless_testing" "-DGTEST_SOURCE=${framework_sources}"
   COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${CMAKE_COMMAND}" --build "${assertion_consumer}" --config "${BUILD_TYPE}"
   --target headless_assertions COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${assertion_consumer}" -C "${BUILD_TYPE}"
-  -R "^headless_assertions$" --output-on-failure --no-tests=error COMMAND_ERROR_IS_FATAL ANY)
+  -R "^headless_assertions$" --output-junit "${work}/nested-results/assertion-consumer.xml"
+  --output-on-failure --no-tests=error COMMAND_ERROR_IS_FATAL ANY)

@@ -65,14 +65,16 @@ Release builds and complete first-attempt results unless the row says otherwise.
 
 ## Linux without a display
 
-At the inventory revision the desktop jobs omitted all nine checks. The
+At the inventory revision the desktop jobs omitted the first nine checks in the
+table below. The
 [display-independent runner](../cmake/ci/TestLinuxDisplayIndependent.cmake)
 now uses the existing Clang and GCC Release desktop builds. After building,
 run `cmake -DPRESET=linux-clang-release -P cmake/ci/TestLinuxDisplayIndependent.cmake`
 and repeat with `linux-gcc-release`. It checks the configured inventory, clears
 display and session connections, isolates settings and temp files, and requires
-nine distinct JUnit passes per compiler. The registered font fixture still
-supplies the test catalog.
+179 distinct JUnit passes per compiler across 12 test groups, one for each name
+in the [reviewed case list](../cmake/ci/LinuxDisplayIndependentCases.cmake).
+The registered font fixture still supplies the test catalog.
 
 These ordinary checks run during full execution, including PR comparisons
 and conservative fallback. Match each named result to the request and preset.
@@ -93,6 +95,9 @@ matching evidence and review.
 | `linux_render_verify_args` | Recovery defaults to OpenGL and accepts Vulkan without treating the flag as a folder. | Rechecking argument parsing | Run actual recovery for each renderer. |
 | `linux_demo_perf_report` | Synthetic samples split warmup from steady state. A 20 ms delay fails the normal budget and passes the self-check. Unknown timing stays unknown. | Recalculating sample reports | Measure real startup, load and idle below. |
 | `settings_startup_linux` | XDG, home fallback and override select the right directory. Bad settings survive quarantine. Invalid options fail with the expected diagnostic. | Repeating headless startup failures | Check the real session's save and reopen path under D23. |
+| `host_session` | A fake window drives arrangement, focus, scrolling, IME editing, timers and renderer failure through one session. | Replaying the same scripted session calls | Keep the native window, input method and renderer checks below. |
+| `host_session_frame` | Frame requests share a time sample, pause while hidden and discard unfinished work on stop or renderer rebuild. | Replaying the scripted frame sequence | Observe pacing, hide and restore under each compositor. |
+| `host_session_pointer` | Scripted presses, drags, popups and menus act on the frame the user saw, including close and cancel during an event. | Replaying the scripted pointer sequence | Exercise real pointer input on each desktop. |
 
 ## Linux desktop integration
 
@@ -116,7 +121,7 @@ CI step is identified.
 | Registered `desktop_focus_reveal_*`, `desktop_layout_retained_*`, `desktop_layout_initially_invalid_*` | Frame bounds reveal the focused item. Invalid layout reports a diagnostic and retains surviving content or shows a blank initial page. | Repeating those focus and layout transitions | Resize and change output scale. Compare measured bounds, caret hits, scrolling and dropdown selection with real input. |
 | Registered `desktop_ui_stop_*`, `desktop_event_dispatch_error_*`, `desktop_application_exception_*`, `desktop_renderer_internal_*` and teardown tests | For page, post, close and renderer exceptions require the original stop cause even after a second fault. Check diagnostic before closure and the prescribed teardown exit in the [failure tests](../README.md#presentation-verification). | Reinjecting the same faults on a matched backend | Run the native exception suites on uncovered sessions and drivers. Verify the real failure prompt and retry or cancel through the desktop helper. |
 | `renderer_fault_sweep_*` and native `faults` | CI directly invokes only the X11 software sweep. Require per-fault startup, paint, read-only failure and explicit rebuild outcomes. Return 77 supplies no coverage. | Repeating the same injected sweep on the same stack | Run both session sweeps, the OpenGL faults probe and the recovery prompt. Retain hardware recovery and Debug Vulkan validation where required. |
-| [Linux renderer session trial](linux-renderer-session.md) | Clang and GCC Release each trial 12 isolated combinations of protocol, renderer and probe. Check backend identity, frame delivery and callback-only pacing, retained layout, and recovery after injected submission and acquisition faults. | Pending trial evidence for the same software-rendered step | Verify visible pixels, compositor timing and actual driver recovery on the physical Linux setups. |
+| [Linux renderer session trial](linux-renderer-session.md) | Clang and GCC Release each trial 26 isolated combinations of protocol, renderer and probe. Check backend identity, frame delivery and callback-only pacing, retained layout, and recovery after injected submission and acquisition faults. | Pending trial evidence for the same software-rendered step | Verify visible pixels, compositor timing and actual driver recovery on the physical Linux setups. |
 | IME fixtures above and native text geometry probe | Log value, selection and focus for single-line, multiline and styled fields. Commit once to the owner, preserve committed text on cancellation and save and reopen the result. | Replaying an equivalent scripted edit sequence | Run N17 and D23 with all five input methods on each specified desktop. Check actual candidate placement at the caret, Escape and focus changes. |
 
 ## Windows and accessibility
@@ -158,7 +163,8 @@ real-input runs and scans still need isolated desktop automation.
 | AXE01, private showcase scans | Verify `v01`, `region`, `v02`, `v03`, `dialog` for each appearance. | Repeating those 10 scans once proven | Run the isolated showcase scans until covered. |
 | AX01, private demo scans | Verify `general`, `items`, `appearance`, `about`, `items-dialog`, `delete-dialog`, `close-dialog`, `font-open` for each appearance. | Repeating those 16 scans once proven | Run the isolated demo scans until covered. |
 
-The pull request and manually dispatched **Windows pointer trial** configures Windows clang-cl Release with
+The **Windows pointer trial** runs for pull requests, pushes to `main` and tags, and
+manual dispatch. It configures Windows clang-cl Release with
 `ISODUO_BUILD_POINTER_TRIAL=ON`. Its dedicated runner executes all six combinations of
 Web and Material with RI01, RI03 and RI04. RI01 checks the complete note after inserting
 `#` after “second”. RI03 samples four equally spaced drag positions from the bottom
@@ -262,7 +268,7 @@ presets and `-DISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT=ON`. Build
 matching configuration and build directory.
 
 ```text
-ctest --test-dir <build-dir> -C <Debug-or-Release> --no-tests=error --output-on-failure -V -R "^(windows_diagnostic_(output|observer)|diagnostic_queue|diagnostics)$"
+ctest --test-dir <build-dir> -C <Debug-or-Release> --no-tests=error --output-on-failure -V -R "^(windows_diagnostic_(output|observer)$|(diagnostic_queue|diagnostics)[.])"
 ```
 
 The capture checks require one matching Unicode diagnostic in Debug and zero
@@ -270,7 +276,18 @@ in Release, with a working observer confirmed in both. The observer checks
 inject missing and duplicate Debug records, a Release leak and a missing
 handshake. Record first-attempt results and elapsed time for both configurations
 against the tested revision. Keep real device resets and RenderDoc inspection
-as separate trials.
+as separate trials. The `documented_diagnostic_selection` CTest fails when a
+documented group matches no registered test.
+
+Render runs the two capture checks in its Debug and Release jobs as the advisory
+trial `windows_diagnostic_trial`. The required test selection leaves them out.
+PR verification lists the trial once per configuration, and each run, including
+`main` and tag pushes, uploads
+`windows-diagnostic-trial-<preset>-<sha>-<run>-<attempt>` with the JUnit result.
+Before promotion require 20 consecutive distinct eligible revisions on which
+both checks pass on the first attempt in both configurations. Investigate a
+failure or an unavailable observer and restart the count. Hosted results, a
+controlled failure and runner cost are pending.
 
 ## Release candidates only
 

@@ -220,3 +220,80 @@ foreach(mode valid incomplete wrong-run wrong-case truncated invalid oversized m
     message(FATAL_ERROR "Invalid or stale trace was published / ${mode}")
   endif()
 endforeach()
+
+# Package steps run several named tests, leave the shared install fixture to
+# its own step, never repeat a package test and keep CTest's skip behavior.
+# The installed consumer scenarios run inside one outer test, so their own
+# JUnit files join its report.
+unset(ENV{GITHUB_SHA})
+unset(ENV{GITHUB_RUN_ATTEMPT})
+unset(ENV{GITHUB_RUN_ID})
+set(package "${work}/package")
+file(REMOVE_RECURSE "${package}")
+file(WRITE "${package}/consumer/CTestTestfile.cmake"
+  "add_test(installed_golden \"${CMAKE_COMMAND}\" -E true)\n"
+  "add_test(installed_keyboard \"${CMAKE_COMMAND}\" -P \"${package}/scenario.cmake\")\n")
+file(WRITE "${package}/scenario.cmake"
+  "message(FATAL_ERROR \"Expected focus on Save\")\n")
+file(WRITE "${package}/contract.cmake" "
+execute_process(COMMAND \"${CMAKE_CTEST_COMMAND}\" --test-dir \"${package}/consumer\"
+  --output-junit \"${package}/nested-results/consumer.xml\" COMMAND_ERROR_IS_FATAL ANY)
+")
+file(WRITE "${package}/CTestTestfile.cmake"
+  "add_test(install \"${CMAKE_COMMAND}\" -E false)\n"
+  "add_test(contract \"${CMAKE_COMMAND}\" -P \"${package}/contract.cmake\")\n"
+  "add_test(about \"${CMAKE_COMMAND}\" -E true)\n"
+  "add_test(left_out \"${CMAKE_COMMAND}\" -E false)\n"
+  "add_test(cross \"${CMAKE_COMMAND}\" -E echo \"SKIP: cross\")\n"
+  "set_tests_properties(install PROPERTIES FIXTURES_SETUP package)\n"
+  "set_tests_properties(contract PROPERTIES FIXTURES_REQUIRED package)\n"
+  "set_tests_properties(cross PROPERTIES SKIP_REGULAR_EXPRESSION SKIP)\n")
+file(MAKE_DIRECTORY "${package}/nested-results")
+file(WRITE "${package}/nested-results/previous.xml" "<testsuite><testcase name=\"old\" status=\"fail\"></testcase></testsuite>\n")
+
+function(package_report name out_result out_summary)
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${package}"
+    "-DREPORT_DIR=${package}/${name}" -DEXCLUDE_FIXTURE_SETUP=^package$
+    -DRETRY=OFF -DALLOW_SKIP=ON ${ARGN}
+    -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/RunCTestReport.cmake"
+    RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
+  file(READ "${package}/${name}/summary.md" summary)
+  if(EXISTS "${package}/${name}/retry.xml")
+    message(FATAL_ERROR "A package test was repeated")
+  endif()
+  set(${out_result} "${result}" PARENT_SCOPE)
+  set(${out_summary} "${summary}" PARENT_SCOPE)
+endfunction()
+
+package_report(passing result summary "-DTESTS=^(about|cross)$")
+if(NOT result EQUAL 0 OR NOT summary MATCHES "`about` / run" OR NOT summary MATCHES "`cross` / notrun"
+    OR summary MATCHES "`(install|contract|left_out)`")
+  message(FATAL_ERROR "Expected the named tests only, with a tolerated skip: ${summary}")
+endif()
+
+package_report(failing result summary "-DTESTS=^(contract|left_out)$" -DEXCLUDE=^left_out$ -DNESTED_DIR=nested-results)
+if(result EQUAL 0 OR summary MATCHES "`(install|left_out|old)`"
+    OR NOT summary MATCHES "`contract` / fail"
+    OR NOT summary MATCHES "`consumer: installed_golden` / run"
+    OR NOT summary MATCHES "`consumer: installed_keyboard` / fail"
+    OR NOT summary MATCHES "Expected focus on Save"
+    OR NOT summary MATCHES "consumer\" --no-tests=error --output-on-failure -R '\\^installed_keyboard\\$'"
+    OR NOT EXISTS "${package}/failing/nested-consumer.xml")
+  message(FATAL_ERROR "Expected the failing nested scenario by name: ${summary}")
+endif()
+
+# Package steps publish through this report, and the installed consumer runs
+# write the nested files it reads.
+foreach(workflow IN ITEMS core linux)
+  file(READ "${CMAKE_CURRENT_LIST_DIR}/../.github/workflows/${workflow}.yml" yaml)
+  if(yaml MATCHES "run: ctest --preset [^\n]*(package|consumer_example)")
+    message(FATAL_ERROR "${workflow}.yml runs a package step without a case report: ${CMAKE_MATCH_0}")
+  endif()
+endforeach()
+file(READ "${CMAKE_CURRENT_LIST_DIR}/package/headless.cmake" headless)
+foreach(consumer IN ITEMS headless-consumer assertion-consumer)
+  string(FIND "${headless}" "--output-junit \"\${work}/nested-results/${consumer}.xml\"" found)
+  if(found EQUAL -1)
+    message(FATAL_ERROR "The ${consumer} scenarios do not write a nested result")
+  endif()
+endforeach()

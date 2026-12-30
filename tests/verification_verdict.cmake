@@ -324,6 +324,38 @@ foreach(preset IN ITEMS windows-clang-cl-debug-core windows-clang-cl-release-cor
   expect_summary(failure "package_cross_compiler . ${preset} . ordinary . required . run . skipped")
 endforeach()
 file(WRITE "${root}/results/ordinary.json" "${report}")
+# Every trial stays visible without joining the required set. Separate
+# workflows report on their own runs; Render rows come through its report.
+set(rows "")
+foreach(id IN ITEMS default_settings_trial demo_interaction_trial pointer_trial axe_windows_trial)
+  list(APPEND rows "${id} . windows-clang-cl-release . ordinary . trial . run . reported separately")
+endforeach()
+foreach(id IN ITEMS pr03_font_trial pr04_gallery_trial)
+  list(APPEND rows "${id} . windows-clang-cl-release . ordinary . trial . run . missing")
+endforeach()
+expect_summary(success ${rows} "pointer-trial[.]yml" "axe-windows[.]yml" "demo-interaction-trial[.]yml"
+  "default-settings-trial[.]yml")
+file(READ "${CMAKE_CURRENT_LIST_DIR}/../.github/workflows/render.yml" render)
+foreach(mapping IN ITEMS
+    "windows-clang-cl-release \${{ steps.pr03.outcome }} pr03_font_trial"
+    "windows-clang-cl-release \${{ steps.gallery.outcome != 'success' && steps.gallery.outcome || steps.gallery_verify.outcome }} pr04_gallery_trial")
+  string(FIND "${render}" "${mapping}" found)
+  if(found EQUAL -1)
+    message(FATAL_ERROR "Render report is missing the trial mapping: ${mapping}")
+  endif()
+endforeach()
+foreach(status IN ITEMS failure skipped cancelled)
+  string(JSON changed SET "${report}" checks pr03_font_trial@windows-clang-cl-release "\"${status}\"")
+  file(WRITE "${root}/results/ordinary.json" "${changed}")
+  expect_summary(success "pr03_font_trial . windows-clang-cl-release . ordinary . trial . run . ${status}")
+endforeach()
+string(JSON stale SET "${report}" revision "\"$ENV{VERIFY_BASE}\"")
+string(JSON stale SET "${stale}" checks "{\"pr04_gallery_trial@windows-clang-cl-release\":\"success\"}")
+file(WRITE "${root}/results/stale-trial.json" "${stale}")
+file(WRITE "${root}/results/ordinary.json" "${report}")
+expect_summary(success "pr04_gallery_trial . windows-clang-cl-release . ordinary . trial . run . stale revision")
+file(REMOVE "${root}/results/stale-trial.json")
+
 set(forced [[{"id":901,"run_attempt":1,"run_number":42,
   "display_title":"PR #7 / cccccccccccccccccccccccccccccccccccccccc / ci:full"}]])
 file(WRITE "${root}/runs.json" "[${forced},${earlier}]")

@@ -120,7 +120,11 @@ jobs:
       - name: Install the package
         id: install
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: ctest --preset ${{ matrix.preset }} -R '^package_install$'
+        run: >-
+          cmake "-DBUILD_DIR=build/${{ matrix.config }}-core" "-DPRESET=${{ matrix.preset }}" -DGROUP=package-install
+          "-DREPORT_DIR=${{ runner.temp }}/package-reports/install"
+          "-DTESTS=^package_install$"
+          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
       - name: Prepare installed files for combined package consumers
         id: export
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -138,7 +142,12 @@ jobs:
       - name: Check installed files and package contract
         id: contract
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: ctest --preset ${{ matrix.preset }} -FS '^package$' -R '^(about_package_no_json|package_contract)$'
+        run: >-
+          cmake "-DBUILD_DIR=build/${{ matrix.config }}-core" "-DPRESET=${{ matrix.preset }}" -DGROUP=package-contract
+          "-DREPORT_DIR=${{ runner.temp }}/package-reports/contract"
+          "-DTESTS=^(about_package_no_json|package_contract)$" "-DEXCLUDE_FIXTURE_SETUP=^package$"
+          "-DNESTED_DIR=package-contract/nested-results"
+          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
       - name: Upload CPU reference mismatch images
         if: ${{ !cancelled() && steps.contract.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
@@ -154,7 +163,18 @@ jobs:
       - name: Check standalone Release consumers
         id: consumers
         if: ${{ !cancelled() && matrix.config == 'Release' && steps.install.outcome == 'success' }}
-        run: ctest --preset ${{ matrix.preset }} -FS '^package$' -R '^(consumer_example|package_cross_compiler)$'
+        run: >-
+          cmake "-DBUILD_DIR=build/${{ matrix.config }}-core" "-DPRESET=${{ matrix.preset }}" -DGROUP=package-consumers
+          "-DREPORT_DIR=${{ runner.temp }}/package-reports/consumers"
+          "-DTESTS=^(consumer_example|package_cross_compiler)$" "-DEXCLUDE_FIXTURE_SETUP=^package$"
+          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
+      - name: Keep package case results
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-reports-${{ matrix.preset }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/package-reports/
+          if-no-files-found: warn
       - name: Upload CTest logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -203,7 +223,18 @@ jobs:
         env:
           ISODUO_PACKAGE_ARTIFACTS: ${{ runner.temp }}/packages
           ISODUO_PACKAGE_RELEASE_BUILD: ${{ github.workspace }}/build/Release-core
-        run: ctest --preset windows-clang-cl-debug-core -FS '^package$' -R '^(consumer_example|package_cross_compiler)$'
+        run: >-
+          cmake "-DBUILD_DIR=build/Debug-core" "-DPRESET=windows-clang-cl-debug-core" -DGROUP=combined-consumers
+          "-DREPORT_DIR=${{ runner.temp }}/package-reports/combined"
+          "-DTESTS=^(consumer_example|package_cross_compiler)$" "-DEXCLUDE_FIXTURE_SETUP=^package$"
+          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
+      - name: Keep package case results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-reports-combined-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/package-reports/
+          if-no-files-found: warn
       - uses: ./.github/actions/report-checks
         if: always() && github.event_name != 'push'
         with:
@@ -243,7 +274,19 @@ jobs:
       - name: Test MSVC package and consumers
         id: package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: ctest --preset windows-cl-release-core -L '^package-consumer$' -E '^package_cross_compiler$'
+        run: >-
+          cmake "-DBUILD_DIR=build/windows-cl-release-core" "-DPRESET=windows-cl-release-core" -DGROUP=package
+          "-DREPORT_DIR=${{ runner.temp }}/package-reports/package"
+          "-DLABEL=^package-consumer$" "-DEXCLUDE=^package_cross_compiler$"
+          "-DNESTED_DIR=package-contract/nested-results"
+          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
+      - name: Keep package case results
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-reports-windows-cl-release-core-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/package-reports/
+          if-no-files-found: warn
       - name: Upload CPU reference mismatch images
         if: ${{ !cancelled() && steps.package.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
