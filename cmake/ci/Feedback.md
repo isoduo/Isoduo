@@ -311,3 +311,11 @@ The repository variable `ISODUO_COVERAGE_STAGE` controls rollout.
 Switch stages after reviewing representative changes in the measured
 configuration. Review changes to desktop-specific sources with their platform
 checks and extend the measured configuration before enforcing on those files.
+
+## Package case results
+
+The package steps report through `RunCTestReport.cmake`, so each CTest case
+appears in the job summary and in a `package-reports-*` artifact. The installed
+testing consumers run inside `package_contract`. Their scenarios are listed as
+`headless-consumer: <case>` and `assertion-consumer: <case>`. Package steps do
+not retry a failed test.

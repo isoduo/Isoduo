@@ -106,7 +106,19 @@ jobs:
       - name: Test package and consumers
         id: package
         if: ${{ !cancelled() && steps.core_build.outcome == 'success' }}
-        run: ctest --preset linux-${{ matrix.compiler }}-release-core -L '^package-consumer$' -E '^package_cross_compiler$'
+        run: >-
+          cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release-core" "-DPRESET=linux-${{ matrix.compiler }}-release-core" -DGROUP=package
+          "-DREPORT_DIR=${{ runner.temp }}/package-reports/package"
+          "-DLABEL=^package-consumer$" "-DEXCLUDE=^package_cross_compiler$"
+          "-DNESTED_DIR=package-contract/nested-results"
+          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
+      - name: Keep package case results
+        if: ${{ !cancelled() && steps.core_build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-reports-linux-${{ matrix.compiler }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/package-reports/
+          if-no-files-found: warn
       - name: Upload CPU reference mismatch images
         if: ${{ !cancelled() && steps.package.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
