@@ -59,7 +59,9 @@ public:
     void record(TraceEventKind event, TraceToken token, Status status = Status::ok,
                 bool first = false, bool second = false) noexcept;
     void advance(std::chrono::milliseconds amount, Status status) noexcept;
-    [[nodiscard]] std::string encode() const;
+    // Returns an empty string if the fixture is unknown or encoding fails. A successful
+    // encoding always has a header and an end line, even without events.
+    [[nodiscard]] std::string encode() const noexcept;
 
 private:
     struct Entry {

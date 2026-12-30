@@ -3,8 +3,22 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <new>
 
 using namespace isoduo;
+
+namespace {
+// Fails one allocation after this many succeed. A negative count is disarmed.
+long allocationsUntilFailure = -1;
+}
+
+void* operator new(std::size_t size) {
+    if (allocationsUntilFailure >= 0 && allocationsUntilFailure-- == 0) throw std::bad_alloc();
+    if (void* memory = std::malloc(size ? size : 1)) return memory;
+    throw std::bad_alloc();
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
 
 namespace {
 
@@ -74,9 +88,33 @@ void publish(const TestingTrace& trace) {
     output.close();
     if (output) std::printf("isoduo-trace testing_trace %s\n", token);
 }
+
+void encodeReportsAllocationFailure() {
+    TestingTrace full(TraceFixtureKind::settingsDenied);
+    for (std::size_t index = 0; index < TestingTrace::capacity; ++index)
+        full.record(TraceEventKind::text, TraceToken::unavailable);
+    const std::string expected = full.encode();
+    int failures = 0;
+    for (long allowed = 0; ; ++allowed) {
+        allocationsUntilFailure = allowed;
+        const std::string encoded = full.encode();
+        const bool injected = allocationsUntilFailure < 0;
+        allocationsUntilFailure = -1;
+        if (!injected) {
+            check(encoded == expected, "An undisturbed encoding is complete");
+            break;
+        }
+        check(encoded.empty() || encoded == expected, "A failed allocation never truncates the trace");
+        if (encoded.empty()) ++failures;
+    }
+    check(failures > 0, "Allocation failure is reported as an empty string");
+    check(TestingTrace(TraceFixtureKind::editor).encode() == "isoduo-trace 1 3\nend complete\n",
+          "A trace without events is not empty");
+}
 }
 
 int main() {
+    encodeReportsAllocationFailure();
     TestingTrace denied(TraceFixtureKind::settingsDenied);
     const Outcome denial{Status::ok, Status::invalidValue, 1, 2, true, true, true, true};
     const auto uncaptured = settings(nullptr, true, false);

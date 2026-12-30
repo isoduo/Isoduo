@@ -996,7 +996,8 @@ in place. Keep run artifacts in the report directory outside Git.
 #### Replay a synthetic scenario
 
 `replayTrace` in `Isoduo::Testing` reads the version 1 payload from
-`TestingTrace::encode()`. The application supplies the recipe and supported
+`TestingTrace::encode()`. That function returns an empty string when encoding
+fails. The application supplies the recipe and supported
 step sequence, plus a factory that builds a fresh compatible scenario at
 virtual tick zero. The recipe includes the fixture's initial state, viewport,
 appearance and measurement where applicable. The factory reports incompatible
