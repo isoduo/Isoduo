@@ -1,3 +1,5 @@
+include("${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/BuildStamp.cmake")
+
 function(check_axe_hosted_identity configuration run attempt out)
   if(configuration STREQUAL "windows-Clang-Release" AND
      run MATCHES "^[1-9][0-9]*$" AND attempt MATCHES "^[1-9][0-9]*$")
@@ -9,8 +11,9 @@ endfunction()
 
 function(check_axe_revision revision stamp requested out)
   string(LENGTH "${revision}" length)
+  is_clean_build_stamp("${stamp}" "${revision}" clean)
   if(length EQUAL 40 AND revision MATCHES "^[0-9a-f]+$" AND
-     stamp STREQUAL "commit=${revision}\ndirty=false\n" AND revision STREQUAL requested)
+     clean AND revision STREQUAL requested)
     set(${out} TRUE PARENT_SCOPE)
   else()
     set(${out} FALSE PARENT_SCOPE)

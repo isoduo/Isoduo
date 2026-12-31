@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/DefaultSettingsTrialResult.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/ci/BuildStamp.cmake")
 
 if(NOT CMAKE_HOST_WIN32 OR NOT "$ENV{ISODUO_TRIAL_RUNNER}" STREQUAL "github-hosted"
    OR NOT "$ENV{RUNNER_ENVIRONMENT}" STREQUAL "github-hosted"
@@ -28,9 +29,7 @@ set(exit_code "not run")
 string(TIMESTAMP start "%s" UTC)
 if(EXISTS "${build}/source-revision.txt")
   file(READ "${build}/source-revision.txt" stamp)
-  if(stamp MATCHES "^commit=([0-9a-f]+)\ndirty=false[\r\n]*$")
-    set(revision "${CMAKE_MATCH_1}")
-  endif()
+  clean_build_stamp_revision("${stamp}" revision)
 endif()
 if(revision STREQUAL "$ENV{GITHUB_SHA}")
   set(ENV{ISODUO_DISPOSABLE_WINDOWS_PROFILE} "$ENV{USERPROFILE}")

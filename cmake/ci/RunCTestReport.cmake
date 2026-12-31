@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/BuildStamp.cmake")
 
 if(NOT IS_DIRECTORY "${BUILD_DIR}" OR NOT IS_ABSOLUTE "${REPORT_DIR}")
   message(FATAL_ERROR "Supply BUILD_DIR and an absolute REPORT_DIR")
@@ -72,7 +73,8 @@ if(DEFINED ENV{GITHUB_SHA} OR DEFINED ENV{GITHUB_RUN_ATTEMPT} OR "$ENV{GITHUB_AC
     message(FATAL_ERROR "Missing CTest build source revision")
   endif()
   file(READ "${BUILD_DIR}/source-revision.txt" stamp)
-  if(NOT stamp STREQUAL "commit=${revision}\ndirty=false\n")
+  is_clean_build_stamp("${stamp}" "${revision}" clean)
+  if(NOT clean)
     message(FATAL_ERROR "Stale or unclean build for ${CONFIGURATION} at ${revision}")
   endif()
 endif()
