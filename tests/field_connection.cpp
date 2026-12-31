@@ -1297,6 +1297,93 @@ void listWriterReplacingItsSource() {
     }
 }
 
+// The typed calls that write: select(), which would move the candidate afterwards, and the clearing write of setItems().
+void listTypedWritersReplacingTheirSource() {
+    const std::optional<OptionValue> first{{"a"}}, second{{"b"}}, third{{"c"}};
+    for (const bool clearing : {false, true}) {
+        for (const bool accept : {false, true}) {
+            auto uiOwner = test::createUi();
+            auto& ui = *uiOwner;
+            const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"},
+                {{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}, {{"c"}, u"Gamma"}}));
+            check(bool(list.connectSource(constantSource(first))), "Connect the original source");
+            const std::optional<OptionValue> desired = clearing ? std::nullopt : second;
+            const Result expected = accept ? Result{} : Result{Status::invalidValue, u"Declined"};
+            std::vector<Change<ListHandle>> written;
+            check(bool(list.connectImmediate([&](const Change<ListHandle>& change) {
+                written.push_back(change);
+                if (written.size() != 1) return Result{};
+                check(bool(list.connectSource(constantSource(third))) && bool(list.focus(*third)),
+                      "Reconnect and move the candidate inside the writer");
+                return expected;
+            })), "Connect a write");
+            check(bool(list.focus(*first)), "Place the original candidate");
+            const auto result = clearing ? list.setItems({{{"b"}, u"Beta"}, {{"c"}, u"Gamma"}}) : list.select(*second);
+            check(result.status == expected.status && result.message == expected.message,
+                  "The typed call returns the writer's own answer");
+            check(written.size() == 1 && written[0].field == list && written[0].origin == first &&
+                      written[0].value == desired,
+                  "The writer runs once with the origin read before it");
+            const auto shown = test::requireValue(list.describe());
+            // An accepted clearing write lets the item replacement finish; a declined one leaves the items alone.
+            const std::size_t count = clearing && accept ? 2 : 3;
+            check(shown.items.size() == count && shown.items.back().selected && shown.candidate == third,
+                  "The new connection's selection and candidate remain");
+            check(bool(list.select(*second)) && written.size() == 2 && written[1].origin == third,
+                  "The next write starts from the new source's selection");
+        }
+    }
+}
+
+// The read that prepares a write fails: the reader throws, which stops the Ui. Nothing is written or read again, and
+// another Ui carries on.
+void listSelectionReadFailing() {
+    const std::optional<OptionValue> first{{"a"}}, second{{"b"}};
+    const std::vector<OptionItem> items{{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}};
+    struct Path {
+        std::string_view site;
+        std::function<Result(const ListHandle&)> run;
+        std::optional<OptionValue> written;
+    };
+    const Path paths[] = {
+        {"ListHandle::select: read", [](const ListHandle& list) { return list.select({"b"}); }, second},
+        {"ListHandle::setItems: read", [](const ListHandle& list) { return list.setItems({{{"b"}, u"Beta"}}); },
+         std::nullopt},
+    };
+    for (const auto& path : paths) {
+        auto uiOwner = test::createUi();
+        auto& ui = *uiOwner;
+        const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"}, items));
+        int reads = 0, writes = 0;
+        bool failing = false;
+        check(bool(list.connectSource({[&] {
+            ++reads;
+            if (failing) throw std::runtime_error("read failed");
+            return first;
+        }, test::ignoreNotifications})), "Connect");
+        check(bool(list.connectImmediate([&](const Change<ListHandle>&) { ++writes; return Result{}; })), "Connect a write");
+        const int readsBefore = reads;
+        failing = true;
+        const auto result = path.run(list);
+        check(result.status == Status::failed && result.message.empty(), "The call reports the failure");
+        const auto& stop = ui.stopReason();
+        check(stop && stop->where == path.site && stop->message == "read failed", "The preparing read stops the Ui");
+        check(reads == readsBefore + 1 && writes == 0, "The read is not retried and nothing is written");
+
+        auto otherOwner = test::createUi();
+        const auto other = test::requireValue(otherOwner->addList({.id = "list", .label = u"List"}, items));
+        std::vector<std::optional<OptionValue>> otherWritten;
+        check(bool(other.connectSource(constantSource(first))) &&
+                  bool(other.connectImmediate([&](const Change<ListHandle>& change) {
+                      otherWritten.push_back(change.value);
+                      return Result{};
+                  })),
+              "Connect another list");
+        check(bool(path.run(other)) && otherWritten.size() == 1 && otherWritten[0] == path.written,
+              "The same operation works in another Ui");
+    }
+}
+
 void semanticListSelectionKeepsNestedCandidate() {
     auto uiOwner = test::createUi();
     auto& ui = *uiOwner;
@@ -1626,6 +1713,37 @@ void writerCompletesAcrossSourceReplacement() {
         check(showsError(f, u""), "The displaced write does not set a validation error");
         check(bool(f.field.toggle()) && written.size() == 2 && written.back().origin,
               "The displaced write does not replace the current origin");
+    }
+}
+
+// The same for a text field, which has its own submit path. The new source holds a third value, so a result of the
+// displaced write that reached the field would show.
+template <class Kind> void textWriterCompletesAcrossSourceReplacement(const typename Kind::Value& third) {
+    for (const bool accepts : {true, false}) {
+        NestingSource<typename Kind::Value> original{Kind::first}, replacement{third};
+        Fixture<Kind> f;
+        std::vector<Record<Kind>> written;
+        Result nested;
+        check(bool(f.field.connectSource(original.source())), "Connect the original source");
+        check(bool(f.field.connectImmediate([&](const Record<Kind>& change) {
+            written.push_back(change);
+            if (written.size() != 1) return Result{};
+            nested = f.field.connectSource(replacement.source());
+            check(change.value == Kind::second && change.origin == Kind::first,
+                  "The running writer keeps its change record across the reconnection");
+            return accepts ? Result{} : Result{Status::invalidValue, u"Writer refused"};
+        })), "Connect a writer that replaces its source");
+        const auto result = Kind::tryEdit(f.field);
+        check(bool(nested) && original.live() == 0 && replacement.live() == 1, "The new source stays current");
+        check(result.status == (accepts ? Status::ok : Status::invalidValue) &&
+              result.message == (accepts ? u"" : u"Writer refused"), "Return the original writer result");
+        check(written.size() == 1 && written.front().value == Kind::second && written.front().origin == Kind::first,
+              "The original change is written once");
+        check(showsError(f, u""), "The displaced write does not set a validation error");
+        check(f.shows(Kind::second) && f.conflicted(), "The draft stays unaccepted against the new source's value");
+        check(bool(f.field.useLatest()) && f.shows(third) && !f.conflicted(), "The new source supplies the latest value");
+        check(bool(Kind::tryEdit(f.field)) && written.size() == 2 && written.back().origin == third,
+              "The next write starts from the new source's value");
     }
 }
 
@@ -2229,6 +2347,8 @@ TEST(field_connection, labelReadReplacingItsSource) { labelReadReplacingItsSourc
 TEST(field_connection, progressReadReplacingItsSource) { progressReadReplacingItsSource(); }
 TEST(field_connection, listReadReplacingItsSource) { listReadReplacingItsSource(); }
 TEST(field_connection, listWriterReplacingItsSource) { listWriterReplacingItsSource(); }
+TEST(field_connection, listTypedWritersReplacingTheirSource) { listTypedWritersReplacingTheirSource(); }
+TEST(field_connection, listSelectionReadFailing) { listSelectionReadFailing(); }
 TEST(field_connection, semanticListSelectionKeepsNestedCandidate) { semanticListSelectionKeepsNestedCandidate(); }
 TEST(field_connection, fieldReadsReplacingTheirSource) { fieldReadsReplacingTheirSource(); }
 TEST(field_connection, mutableReadKeepsItsState) { mutableReadKeepsItsState(); }
@@ -2312,6 +2432,8 @@ TEST(field_connection, groupLeavesAReplacedMemberAsASingleConfirmDoes_RadioGroup
 TEST(field_connection, groupLeavesAReplacedMemberAsASingleConfirmDoes_Dropdown) { groupLeavesAReplacedMemberAsASingleConfirmDoes<Dropdown>(); }
 TEST(field_connection, groupLeavesAReplacedMemberAsASingleConfirmDoes_RichTextKind) { groupLeavesAReplacedMemberAsASingleConfirmDoes<RichTextKind>(); }
 TEST(field_connection, writerCompletesAcrossSourceReplacement) { writerCompletesAcrossSourceReplacement(); }
+TEST(field_connection, writerCompletesAcrossSourceReplacement_PlainText) { textWriterCompletesAcrossSourceReplacement<PlainText>(u"gamma"); }
+TEST(field_connection, writerCompletesAcrossSourceReplacement_RichTextKind) { textWriterCompletesAcrossSourceReplacement<RichTextKind>(RichTextKind::third); }
 TEST(field_connection, cancellationRemovingTheFieldSkipsRefresh) { cancellationRemovingTheFieldSkipsRefresh(); }
 TEST(field_connection, stoppedFieldConnectionEndsAtTeardown) { stoppedFieldConnectionEndsAtTeardown(); }
 TEST(field_connection, fieldNotificationRequiresCurrentInstallation_Checkbox) { fieldNotificationRequiresCurrentInstallation<Checkbox>(); }
