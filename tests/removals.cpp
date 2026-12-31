@@ -1559,26 +1559,32 @@ void mixedConfirmationKeepsOriginalBatch() {
           !test::requireValue(radio.describe()).invalid, "A later acceptance clears the surviving error");
 }
 // A callback that runs during a choice: the capture's source read before anything changes, and the repaint request
-// between the new draft and its write. A dropdown chooses from its open popup.
+// between the new draft and its write. A dropdown chooses from its open popup. Its Enter key closes the popup first, and
+// that repaint comes before the draft.
 enum class Phase { capture, repaint };
-enum class Revoke { disable, remove, disableOption };
+enum class Revoke { disable, remove, disableOption, readOnly };
 enum class Choice { checkbox, radio, dropdown, slider };
+enum class Via { typed, semantic, key };
 void choiceCallbacksStopTheRemainingMutation() {
     for (const auto choice : {Choice::checkbox, Choice::radio, Choice::dropdown, Choice::slider})
         for (const auto phase : {Phase::capture, Phase::repaint})
-            for (const auto revoke : {Revoke::disable, Revoke::remove, Revoke::disableOption}) {
-                if (revoke == Revoke::disableOption && (choice != Choice::radio || phase == Phase::repaint)) continue;
-                for (const bool semantic : {false, true}) {
+            for (const auto revoke : {Revoke::disable, Revoke::remove, Revoke::disableOption, Revoke::readOnly}) {
+                // Only these kinds have options, and only the slider can become read-only.
+                if (revoke == Revoke::disableOption && choice != Choice::radio && choice != Choice::dropdown) continue;
+                if (revoke == Revoke::readOnly && choice != Choice::slider) continue;
+                for (const auto via : {Via::typed, Via::semantic, Via::key}) {
+                    if (via == Via::key && choice != Choice::dropdown) continue;
                     SCOPED_TRACE(::testing::Message() << "choice " << static_cast<int>(choice) << " phase "
-                        << static_cast<int>(phase) << " revoke " << static_cast<int>(revoke) << " semantic " << semantic);
+                        << static_cast<int>(phase) << " revoke " << static_cast<int>(revoke) << " via " << static_cast<int>(via));
                     auto owner = test::createUi();
                     auto& ui = *owner;
                     auto tree = ui.semantics();
                     int writes = 0;
                     const auto write = [&](const auto&) { ++writes; return Result{}; };
                     const auto optionA = [] { return std::optional<OptionValue>{{"a"}}; };
-                    std::function<Result()> disable, discard, disableOption, typed, semanticChoice;
+                    std::function<Result()> disable, discard, disableOption, readOnly, typed, semanticChoice;
                     std::function<bool(bool drafted)> draftIs;
+                    std::function<bool()> dropdownDraftEmpty;
                     std::function<void()> prepare = [] {};
                     if (choice == Choice::checkbox) {
                         const auto field = test::requireValue(ui.addCheckbox({.id = "field"}));
@@ -1605,22 +1611,31 @@ void choiceCallbacksStopTheRemainingMutation() {
                         const auto field = test::requireValue(ui.addDropdown({.id = "field"}, choices));
                         check(bool(field.connectSource({optionA, test::ignoreNotifications})) &&
                               bool(field.connectImmediate(write)), "Connect dropdown");
-                        prepare = [=] {
-                            check(bool(field.open()) && test::requireValue(field.describe()).expanded, "Open the popup");
+                        prepare = [&ui, field] {
+                            check(bool(field.open()) && test::requireValue(field.describe()).expanded &&
+                                  bool(detail::access(ui).keyDown({.key = Key::down})), "Open the popup on the option");
                         };
                         disable = [=] { return field.enable(false); };
                         discard = [=] { return field.remove(); };
+                        disableOption = [=] {
+                            auto items = choices;
+                            items[1].enabled = false;
+                            return field.setItems(items);
+                        };
                         typed = [=] { return field.select({"b"}); };
                         semanticChoice = [&] { return tree.perform({"field", OptionValue{"b"}}, Verb::select); };
                         draftIs = [=](bool drafted) {
                             return test::requireValue(field.draft()) == OptionValue{drafted ? "b" : "a"};
                         };
+                        dropdownDraftEmpty = [=] { return !test::requireValue(field.draft()); };
                     } else {
                         const auto field = test::requireValue(ui.addSlider({.id = "field"}, {0, 10, 1}));
                         check(bool(field.connectSource({[] { return 1; }, test::ignoreNotifications})) &&
                               bool(field.connectImmediate(write)), "Connect slider");
                         disable = [=] { return field.enable(false); };
                         discard = [=] { return field.remove(); };
+                        // No handle changes this after creation; the write-back guards it all the same.
+                        readOnly = [&ui] { detail::access(ui).setReadOnly("field", true); return Result{}; };
                         typed = [=] { return field.setValue(6); };
                         semanticChoice = [&] { return tree.perform({"field"}, Verb::setValue, 6); };
                         draftIs = [=](bool drafted) { return test::requireValue(field.draft()) == (drafted ? 6 : 1); };
@@ -1629,7 +1644,7 @@ void choiceCallbacksStopTheRemainingMutation() {
                     const auto change = [&] {
                         if (!std::exchange(armed, false)) return;
                         const auto& revocation = revoke == Revoke::disable ? disable
-                            : revoke == Revoke::remove ? discard : disableOption;
+                            : revoke == Revoke::remove ? discard : revoke == Revoke::readOnly ? readOnly : disableOption;
                         check(bool(revocation()), "Change admission inside the callback");
                     };
                     Subscription events;
@@ -1643,12 +1658,22 @@ void choiceCallbacksStopTheRemainingMutation() {
                     }
                     prepare();
                     armed = true;
-                    const auto result = semantic ? semanticChoice() : typed();
-                    check(!armed && result.status == (revoke == Revoke::remove ? Status::notFound : Status::disabled),
-                          "The revoked admission is the answer");
-                    check(writes == 0, "Nothing is written back after the revocation");
-                    // Before the draft changes it stays; a draft already taken stays unwritten.
-                    if (revoke != Revoke::remove) check(draftIs(phase == Phase::repaint), "The draft");
+                    const auto result = via == Via::typed ? typed() : via == Via::semantic ? semanticChoice()
+                        : detail::access(ui).keyDown({.key = Key::enter});
+                    EXPECT_FALSE(armed) << "The callback ran";
+                    // A capture before the key takes the focus or the popup's candidate away, so Enter chooses nothing.
+                    const bool nothingToChoose = via == Via::key && phase == Phase::capture;
+                    EXPECT_EQ(result.status, revoke == Revoke::readOnly ? Status::readOnly
+                        : revoke == Revoke::remove || (nothingToChoose && revoke == Revoke::disable) ? Status::notFound
+                        : nothingToChoose ? Status::ok : Status::disabled);
+                    EXPECT_EQ(writes, 0) << "Nothing is written back after the revocation";
+                    // Before the draft changes it stays; a draft already taken stays unwritten. New dropdown items
+                    // clear a draft they disable.
+                    if (revoke == Revoke::remove) continue;
+                    const bool drafted = phase == Phase::repaint && via != Via::key;
+                    if (drafted && choice == Choice::dropdown && revoke == Revoke::disableOption)
+                        EXPECT_TRUE(dropdownDraftEmpty());
+                    else EXPECT_TRUE(draftIs(drafted));
                 }
             }
 }

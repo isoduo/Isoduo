@@ -11,6 +11,8 @@
 #include "core_internal.hpp"
 #include "rich_text.hpp"
 
+#include <algorithm>
+
 namespace isoduo::detail {
 namespace {
 using ListInstance = FieldInstance<ListConnection>;
@@ -263,6 +265,15 @@ Result FieldConnection<Value, Handle, Write>::edit(ComponentWrite& component, Va
         if (auto access = component.available(); !access) return access;
         if constexpr (std::is_same_v<Handle, SliderHandle>)
             if (component.readOnly()) return {Status::readOnly, u"Component is read only"};
+        if constexpr (std::is_same_v<Handle, RadioGroupHandle> || std::is_same_v<Handle, DropdownHandle>)
+            // The repaint request can disable or replace the chosen option while its component stays enabled.
+            if (auto access = component.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                    const auto& items = instance.require<Instance>().connection.policy.items;
+                    const auto found = std::ranges::find(items, *change->value, &OptionItem::value);
+                    if (found == items.end()) return {Status::invalidValue, u"Unknown option"};
+                    if (!found->enabled) return {Status::disabled, u"Option is disabled"};
+                    return {};
+                }); !access) return access;
         return submit(component, false, std::move(change));
     }
 }
