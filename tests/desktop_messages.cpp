@@ -228,6 +228,7 @@ public:
     FocusGain& operator=(const FocusGain&) = delete;
     void leave() { SetFocus(other_); }
     void leaveAndReturn() { leave(); SetFocus(window_); }
+    bool ran() const { return !step_; }
 
 private:
     static LRESULT CALLBACK handle(HWND window, UINT message, WPARAM w, LPARAM l) {
@@ -242,7 +243,7 @@ private:
     std::function<void()> step_;
 };
 
-// Windows can take the focus back and return it while it activates the pressed window. The click is still the user's.
+// Windows can take the focus back and return it while the pressed window gains it. The click is still the user's.
 void focusReturnedWhileGainedKeepsThePress() {
     World world;
     const auto save = world.centerOf("save"), name = world.centerOf("name");
@@ -252,14 +253,14 @@ void focusReturnedWhileGainedKeepsThePress() {
         active = &gain;
         world.send(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(save.x, save.y));
         world.send(WM_LBUTTONUP, 0, MAKELPARAM(save.x, save.y));
-        check(world.activations == 1, "The left click activates the button");
+        check(gain.ran() && world.activations == 1, "The left click activates the button");
     }
     FocusGain* active = nullptr;
     FocusGain gain(world.host->window(), [&] { active->leaveAndReturn(); });
     active = &gain;
     world.send(WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(name.x, name.y));
     world.send(WM_RBUTTONUP, 0, MAKELPARAM(name.x, name.y));
-    check(detail::access(world.ui).menuOpen(), "The right click opens the field's menu");
+    check(gain.ran() && detail::access(world.ui).menuOpen(), "The right click opens the field's menu");
 }
 
 // What else can happen while the press takes the focus ends that press.
@@ -273,6 +274,7 @@ void pressIsDroppedWhenItsFocusIsNotKept() {
         active = &gain;
         world.send(WM_LBUTTONDOWN, MK_LBUTTON, point);
         world.send(WM_LBUTTONUP, 0, point);
+        check(gain.ran(), "The step runs while the press takes the focus");
         return world.activations;
     };
     check(activations([](World&, FocusGain& focus, LPARAM) { focus.leave(); }) == 0, "The focus stays elsewhere");
@@ -280,11 +282,32 @@ void pressIsDroppedWhenItsFocusIsNotKept() {
               focus.leaveAndReturn();
               world.send(WM_CANCELMODE);
           }) == 0, "The mode is canceled, as for a modal window");
+    check(activations([](World& world, FocusGain& focus, LPARAM) {
+              focus.leaveAndReturn();
+              world.send(WM_ACTIVATE, WA_INACTIVE);
+          }) == 0, "The window is deactivated");
+    check(activations([](World& world, FocusGain& focus, LPARAM) {
+              focus.leaveAndReturn();
+              world.send(WM_CAPTURECHANGED);
+          }) == 0, "The capture is lost");
+    check(activations([](World& world, FocusGain& focus, LPARAM) {
+              focus.leaveAndReturn();
+              world.host->close();
+          }) == 0, "The host is closed");
     check(activations([](World& world, FocusGain& focus, LPARAM point) {
               focus.leaveAndReturn();
               world.send(WM_LBUTTONDOWN, MK_LBUTTON, point);
               world.send(WM_LBUTTONUP, 0, point);
           }) == 1, "Only the newer click acts");
+
+    World world;
+    const auto name = world.centerOf("name");
+    FocusGain* active = nullptr;
+    FocusGain gain(world.host->window(), [&] { active->leaveAndReturn(); world.send(WM_CANCELMODE); });
+    active = &gain;
+    world.send(WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(name.x, name.y));
+    world.send(WM_RBUTTONUP, 0, MAKELPARAM(name.x, name.y));
+    check(gain.ran() && !detail::access(world.ui).menuOpen(), "The dropped right press opens no menu");
 }
 
 // The Menu key and Shift+F10 reach a window as WM_CONTEXTMENU with no position.

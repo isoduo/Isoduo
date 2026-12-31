@@ -182,10 +182,10 @@ void focusGainThatClosesTheHostWhileSyncingTheInputMethod(int operation, Capture
 }
 
 // With a focused field, a focus loss reads its edit session for the input method's log first, then changes the Ui in
-// one operation.
-void focusLossThatClosesTheHost(int operation, Capture capture) {
+// one operation. Without one, that change is its only operation.
+void focusLossThatClosesTheHost(int operation, Capture capture, bool fieldFocused = true) {
     FocusPage page;
-    check(bool(page.name.focus()), "The field has the focus");
+    if (fieldFocused) check(bool(page.name.focus()), "The field has the focus");
     SendMessageW(page.host.window(), WM_SETFOCUS, 0, 0);
     closeDuring(page, WM_KILLFOCUS, operation, capture);
 }
@@ -268,9 +268,11 @@ TEST(DesktopClosedHost, aFocusLossClosedByTheCaptureBeforeTheLogSRead) {
 // Legacy case: a focus loss closed by the capture before it
 TEST(DesktopClosedHost, aFocusLossClosedByTheCaptureBeforeIt) {
     focusLossThatClosesTheHost(2, Capture::before);
+    focusLossThatClosesTheHost(1, Capture::before, false);
 }
 
 // Legacy case: a focus loss closed by the capture after it
 TEST(DesktopClosedHost, aFocusLossClosedByTheCaptureAfterIt) {
     focusLossThatClosesTheHost(2, Capture::after);
+    focusLossThatClosesTheHost(1, Capture::after, false);
 }
