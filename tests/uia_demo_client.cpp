@@ -352,7 +352,9 @@ struct DemoTrial {
             throw Unavailable(commands.empty() ? "the taskbar menu offers no Close window entry"
                                                : "the taskbar menu's Close window entry is ambiguous");
         }
-        require(SUCCEEDED(close->Invoke()), "taskbar Close window failed");
+        const bool invoked = SUCCEEDED(close->Invoke());
+        if (!invoked) SetForegroundWindow(child.window);  // best effort, as above
+        require(invoked, "taskbar Close window failed");
     }
 
     void requestClose(std::wstring_view route) const {

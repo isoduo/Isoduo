@@ -1558,43 +1558,79 @@ void mixedConfirmationKeepsOriginalBatch() {
     check(bool(button.invoke()) && submits == 2 && changes.count == 2 &&
           !test::requireValue(radio.describe()).invalid, "A later acceptance clears the surviving error");
 }
-// A callback that runs during a selection or a toggle: the capture's source read before anything changes, and the
-// repaint request between the new draft and its write.
+// A callback that runs during a choice: the capture's source read before anything changes, and the repaint request
+// between the new draft and its write. A dropdown chooses from its open popup.
 enum class Phase { capture, repaint };
 enum class Revoke { disable, remove, disableOption };
+enum class Choice { checkbox, radio, dropdown, slider };
 void choiceCallbacksStopTheRemainingMutation() {
-    for (const bool radio : {false, true})
+    for (const auto choice : {Choice::checkbox, Choice::radio, Choice::dropdown, Choice::slider})
         for (const auto phase : {Phase::capture, Phase::repaint})
             for (const auto revoke : {Revoke::disable, Revoke::remove, Revoke::disableOption}) {
-                if (revoke == Revoke::disableOption && (!radio || phase == Phase::repaint)) continue;
+                if (revoke == Revoke::disableOption && (choice != Choice::radio || phase == Phase::repaint)) continue;
                 for (const bool semantic : {false, true}) {
-                    SCOPED_TRACE(::testing::Message() << "radio " << radio << " phase " << static_cast<int>(phase)
-                                                      << " revoke " << static_cast<int>(revoke) << " semantic " << semantic);
+                    SCOPED_TRACE(::testing::Message() << "choice " << static_cast<int>(choice) << " phase "
+                        << static_cast<int>(phase) << " revoke " << static_cast<int>(revoke) << " semantic " << semantic);
                     auto owner = test::createUi();
                     auto& ui = *owner;
-                    std::optional<CheckboxHandle> box;
-                    std::optional<RadioGroupHandle> group;
+                    auto tree = ui.semantics();
                     int writes = 0;
-                    if (radio) {
-                        group = test::requireValue(ui.addRadioGroup({.id = "field"}, choices));
-                        check(bool(group->connectSource({[] { return std::optional<OptionValue>{{"a"}}; },
-                                                         test::ignoreNotifications})), "Connect radio group");
-                        check(bool(group->connectImmediate([&](const auto&) { ++writes; return Result{}; })),
-                              "Connect radio writer");
+                    const auto write = [&](const auto&) { ++writes; return Result{}; };
+                    const auto optionA = [] { return std::optional<OptionValue>{{"a"}}; };
+                    std::function<Result()> disable, discard, disableOption, typed, semanticChoice;
+                    std::function<bool(bool drafted)> draftIs;
+                    std::function<void()> prepare = [] {};
+                    if (choice == Choice::checkbox) {
+                        const auto field = test::requireValue(ui.addCheckbox({.id = "field"}));
+                        check(bool(field.connectSource({[] { return false; }, test::ignoreNotifications})) &&
+                              bool(field.connectImmediate(write)), "Connect checkbox");
+                        disable = [=] { return field.enable(false); };
+                        discard = [=] { return field.remove(); };
+                        typed = [=] { return field.toggle(); };
+                        semanticChoice = [&] { return tree.perform({"field"}, Verb::toggle); };
+                        draftIs = [=](bool drafted) { return test::requireValue(field.draft()) == drafted; };
+                    } else if (choice == Choice::radio) {
+                        const auto field = test::requireValue(ui.addRadioGroup({.id = "field"}, choices));
+                        check(bool(field.connectSource({optionA, test::ignoreNotifications})) &&
+                              bool(field.connectImmediate(write)), "Connect radio group");
+                        disable = [=] { return field.enable(false); };
+                        discard = [=] { return field.remove(); };
+                        disableOption = [=] { return field.enableOption({"b"}, false); };
+                        typed = [=] { return field.select({"b"}); };
+                        semanticChoice = [&] { return tree.perform({"field", OptionValue{"b"}}, Verb::select); };
+                        draftIs = [=](bool drafted) {
+                            return test::requireValue(field.draft()) == OptionValue{drafted ? "b" : "a"};
+                        };
+                    } else if (choice == Choice::dropdown) {
+                        const auto field = test::requireValue(ui.addDropdown({.id = "field"}, choices));
+                        check(bool(field.connectSource({optionA, test::ignoreNotifications})) &&
+                              bool(field.connectImmediate(write)), "Connect dropdown");
+                        prepare = [=] {
+                            check(bool(field.open()) && test::requireValue(field.describe()).expanded, "Open the popup");
+                        };
+                        disable = [=] { return field.enable(false); };
+                        discard = [=] { return field.remove(); };
+                        typed = [=] { return field.select({"b"}); };
+                        semanticChoice = [&] { return tree.perform({"field", OptionValue{"b"}}, Verb::select); };
+                        draftIs = [=](bool drafted) {
+                            return test::requireValue(field.draft()) == OptionValue{drafted ? "b" : "a"};
+                        };
                     } else {
-                        box = test::requireValue(ui.addCheckbox({.id = "field"}));
-                        check(bool(box->connectSource({[] { return false; }, test::ignoreNotifications})), "Connect checkbox");
-                        check(bool(box->connectImmediate([&](const auto&) { ++writes; return Result{}; })),
-                              "Connect checkbox writer");
+                        const auto field = test::requireValue(ui.addSlider({.id = "field"}, {0, 10, 1}));
+                        check(bool(field.connectSource({[] { return 1; }, test::ignoreNotifications})) &&
+                              bool(field.connectImmediate(write)), "Connect slider");
+                        disable = [=] { return field.enable(false); };
+                        discard = [=] { return field.remove(); };
+                        typed = [=] { return field.setValue(6); };
+                        semanticChoice = [&] { return tree.perform({"field"}, Verb::setValue, 6); };
+                        draftIs = [=](bool drafted) { return test::requireValue(field.draft()) == (drafted ? 6 : 1); };
                     }
                     bool armed = false;
                     const auto change = [&] {
                         if (!std::exchange(armed, false)) return;
-                        Result changed;
-                        if (revoke == Revoke::disable) changed = radio ? group->enable(false) : box->enable(false);
-                        else if (revoke == Revoke::remove) changed = radio ? group->remove() : box->remove();
-                        else changed = group->enableOption({"b"}, false);
-                        check(bool(changed), "Change admission inside the callback");
+                        const auto& revocation = revoke == Revoke::disable ? disable
+                            : revoke == Revoke::remove ? discard : disableOption;
+                        check(bool(revocation()), "Change admission inside the callback");
                     };
                     Subscription events;
                     if (phase == Phase::capture) {
@@ -1605,18 +1641,14 @@ void choiceCallbacksStopTheRemainingMutation() {
                     } else {
                         detail::access(ui).onInvalidate(change);
                     }
-                    auto tree = ui.semantics();
+                    prepare();
                     armed = true;
-                    const auto result = !radio ? (semantic ? tree.perform({"field"}, Verb::toggle) : box->toggle())
-                        : semantic ? tree.perform({"field", OptionValue{"b"}}, Verb::select) : group->select({"b"});
+                    const auto result = semantic ? semanticChoice() : typed();
                     check(!armed && result.status == (revoke == Revoke::remove ? Status::notFound : Status::disabled),
                           "The revoked admission is the answer");
                     check(writes == 0, "Nothing is written back after the revocation");
-                    if (revoke == Revoke::remove) continue;
                     // Before the draft changes it stays; a draft already taken stays unwritten.
-                    const bool drafted = phase == Phase::repaint;
-                    if (radio) check(test::requireValue(group->draft()) == OptionValue{drafted ? "b" : "a"}, "Radio draft");
-                    else check(test::requireValue(box->draft()) == drafted, "Checkbox draft");
+                    if (revoke != Revoke::remove) check(draftIs(phase == Phase::repaint), "The draft");
                 }
             }
 }
