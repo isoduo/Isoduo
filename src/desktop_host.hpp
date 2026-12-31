@@ -199,6 +199,8 @@ private:
     void arrangeFrame(HostSession&) override { updateLayout(); }
     void capturePointer() override { SetCapture(window_); }
     void releasePointer() override;
+    std::optional<std::uint64_t> focusForPress();  // the pointer revision of the press, or nothing when it is dropped
+    std::optional<std::uint64_t> pressFocus_;  // the pointer revision a press expects while it takes the focus
     bool releasingCapture_ = false;    // our own release also reports WM_CAPTURECHANGED
     std::function<void(HWND)> redrawObserver_;
     // Hands a native button or move message to the session; x and y are client pixels.

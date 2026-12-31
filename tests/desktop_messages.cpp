@@ -10,8 +10,10 @@
 #include <imm.h>
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <memory>
+#include <utility>
 
 using namespace isoduo;
 using test::check;
@@ -203,6 +205,88 @@ void pressEndedByThenReleased(UINT message, WPARAM w) {
 void lostCaptureCancelsThePress() { pressEndedByThenReleased(WM_CAPTURECHANGED, 0); }
 void deactivationCancelsThePress() { pressEndedByThenReleased(WM_ACTIVATE, WA_INACTIVE); }
 
+// Runs a step once, just after the host's window has handled the next focus it gains. The focus starts on a child
+// window, so moving it leaves the host's window active.
+class FocusGain {
+public:
+    FocusGain(HWND window, std::function<void()> step) : window_(window), step_(std::move(step)) {
+        other_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 0, 0, 10, 10, window_, nullptr, nullptr, nullptr);
+        check(other_ != nullptr, "Create the child window");
+        SetFocus(window_);  // whatever the system does when the thread first gains the focus is over before the press
+        leave();
+        check(GetFocus() == other_, "The child window has the focus");
+        current_ = this;
+        previous_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&handle)));
+        check(previous_ != nullptr, "Watch the host's window");
+    }
+    ~FocusGain() {
+        SetWindowLongPtrW(window_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(previous_));
+        current_ = nullptr;
+        DestroyWindow(other_);
+    }
+    FocusGain(const FocusGain&) = delete;
+    FocusGain& operator=(const FocusGain&) = delete;
+    void leave() { SetFocus(other_); }
+    void leaveAndReturn() { leave(); SetFocus(window_); }
+
+private:
+    static LRESULT CALLBACK handle(HWND window, UINT message, WPARAM w, LPARAM l) {
+        const auto result = CallWindowProcW(current_->previous_, window, message, w, l);
+        if (message == WM_SETFOCUS)
+            if (auto step = std::exchange(current_->step_, {})) step();
+        return result;
+    }
+    static inline FocusGain* current_ = nullptr;
+    HWND window_ = nullptr, other_ = nullptr;
+    WNDPROC previous_ = nullptr;
+    std::function<void()> step_;
+};
+
+// Windows can take the focus back and return it while it activates the pressed window. The click is still the user's.
+void focusReturnedWhileGainedKeepsThePress() {
+    World world;
+    const auto save = world.centerOf("save"), name = world.centerOf("name");
+    {
+        FocusGain* active = nullptr;
+        FocusGain gain(world.host->window(), [&] { active->leaveAndReturn(); });
+        active = &gain;
+        world.send(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(save.x, save.y));
+        world.send(WM_LBUTTONUP, 0, MAKELPARAM(save.x, save.y));
+        check(world.activations == 1, "The left click activates the button");
+    }
+    FocusGain* active = nullptr;
+    FocusGain gain(world.host->window(), [&] { active->leaveAndReturn(); });
+    active = &gain;
+    world.send(WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(name.x, name.y));
+    world.send(WM_RBUTTONUP, 0, MAKELPARAM(name.x, name.y));
+    check(detail::access(world.ui).menuOpen(), "The right click opens the field's menu");
+}
+
+// What else can happen while the press takes the focus ends that press.
+void pressIsDroppedWhenItsFocusIsNotKept() {
+    const auto activations = [](const std::function<void(World&, FocusGain&, LPARAM)>& step) {
+        World world;
+        const auto center = world.centerOf("save");
+        const auto point = MAKELPARAM(center.x, center.y);
+        FocusGain* active = nullptr;
+        FocusGain gain(world.host->window(), [&] { step(world, *active, point); });
+        active = &gain;
+        world.send(WM_LBUTTONDOWN, MK_LBUTTON, point);
+        world.send(WM_LBUTTONUP, 0, point);
+        return world.activations;
+    };
+    check(activations([](World&, FocusGain& focus, LPARAM) { focus.leave(); }) == 0, "The focus stays elsewhere");
+    check(activations([](World& world, FocusGain& focus, LPARAM) {
+              focus.leaveAndReturn();
+              world.send(WM_CANCELMODE);
+          }) == 0, "The mode is canceled, as for a modal window");
+    check(activations([](World& world, FocusGain& focus, LPARAM point) {
+              focus.leaveAndReturn();
+              world.send(WM_LBUTTONDOWN, MK_LBUTTON, point);
+              world.send(WM_LBUTTONUP, 0, point);
+          }) == 1, "Only the newer click acts");
+}
+
 // The Menu key and Shift+F10 reach a window as WM_CONTEXTMENU with no position.
 void contextMenuFromTheKeyboardOpensTheFocusedFieldsMenu() {
     World world;
@@ -275,6 +359,14 @@ TEST(DesktopMessages, lostCaptureCancelsThePress) {
 // Legacy case: deactivation_cancels_the_press
 TEST(DesktopMessages, deactivationCancelsThePress) {
     deactivationCancelsThePress();
+}
+
+TEST(DesktopMessages, focusReturnedWhileGainedKeepsThePress) {
+    focusReturnedWhileGainedKeepsThePress();
+}
+
+TEST(DesktopMessages, pressIsDroppedWhenItsFocusIsNotKept) {
+    pressIsDroppedWhenItsFocusIsNotKept();
 }
 
 // Legacy case: context_menu_from_the_keyboard_opens_the_focused_fields_menu

@@ -574,6 +574,17 @@ void DesktopHost::requestRedraw() {
 // False once the application's code, run for the message being handled, has stopped the UI or closed the host: the window
 // and the claim on the Ui are gone, and nothing of the message may use either.
 bool DesktopHost::live() const { return !stopReason() && claim_.status() == Status::ok; }
+// Windows can take the focus back and return it while a window gains it. The press continues when that is all that
+// happened, and is dropped after any newer button input or cancellation, or when the focus stays elsewhere.
+std::optional<std::uint64_t> DesktopHost::focusForPress() {
+    const auto before = hostSession_.pointerRevision();
+    const auto outer = std::exchange(pressFocus_, before);
+    SetFocus(window_);
+    const auto expected = std::exchange(pressFocus_, outer);
+    if (!live() || expected != hostSession_.pointerRevision()) return {};
+    if (expected != before && GetFocus() != window_) return {};
+    return expected;
+}
 void DesktopHost::releasePointer() {
     if (GetCapture() != window_) return;
     releasingCapture_ = true;
@@ -1049,7 +1060,10 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
             if (!live()) return 0;
             state.windowActive(false);
             state.cancelInput();
+            const auto revision = hostSession_.pointerRevision();
             cancelPointer();
+            // The press taking the focus has not reached the session yet, so this loss cancels nothing of it.
+            if (pressFocus_ == revision && hostSession_.pointerRevision() == revision + 1) ++*pressFocus_;
         }
         if (live()) requestRedraw();
         return 0;
@@ -1088,11 +1102,10 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         if (w == SPI_SETKEYBOARDCUES || w == 0) claim_.state().setSystemKeyboardCues(systemKeyboardCues());
         break;
     case WM_RBUTTONDOWN: {
-        const auto revision = hostSession_.pointerRevision();
-        SetFocus(window_);
-        if (!live() || revision != hostSession_.pointerRevision()) return 0;
+        const auto revision = focusForPress();
+        if (!revision) return 0;
         finishComposition();  // only the host can ask the native IME, so before the session sees the press
-        if (!live() || revision != hostSession_.pointerRevision()) return 0;
+        if (!live() || *revision != hostSession_.pointerRevision()) return 0;
         sendPointer(PointerAction::rightPress, GET_X_LPARAM(l), GET_Y_LPARAM(l), w);
         settleInput();
         return 0;
@@ -1117,12 +1130,11 @@ LRESULT DesktopHost::handleMessage(UINT msg, WPARAM w, LPARAM l) {
         return 0;
     }
     case WM_LBUTTONDOWN: {
-        const auto revision = hostSession_.pointerRevision();
-        SetFocus(window_);
-        if (!live() || revision != hostSession_.pointerRevision()) return 0;
+        const auto revision = focusForPress();
+        if (!revision) return 0;
         finishComposition();  // only the host can ask the native IME, so before the session sees the press
         // The focus change and the commit of the composition run application code, which can close the host.
-        if (!live() || revision != hostSession_.pointerRevision()) return 0;
+        if (!live() || *revision != hostSession_.pointerRevision()) return 0;
         pendingHigh_ = 0;
         // Core counts the clicks and picks a caret, a word or a paragraph, from the current Windows settings.
         claim_.state().setClickSettings({GetDoubleClickTime(), GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK)});
