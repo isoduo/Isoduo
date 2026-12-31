@@ -767,6 +767,37 @@ void dialogContentTallerThanTheWindowScrollsInsideThePanel() {
     check(scroll.offset == 0 && frame.maximum == 0 && frame.thumb.h == 0, "The page's own scroll state and fields stay the page's");
 }
 
+// A source may fail at any read of the arrangement, also once the dialog's content is being placed in its viewport.
+void dialogContentWhoseSourceFailsEndsTheArrangement() {
+    int failures = 0;
+    for (int failing = 1;; ++failing) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        std::vector<OptionItem> items;
+        for (int i = 0; i < 30; ++i) items.push_back({{std::to_string(i)}, u"Row"});
+        const auto background = test::requireValue(ui.addButton({.id = "background"}));
+        const auto list = test::requireValue(ui.addList({.id = "list"}, items));
+        int remaining = 0;
+        check(bool(list.connectSource({[&]() -> std::optional<OptionValue> {
+            if (remaining > 0 && --remaining == 0) throw std::runtime_error("Read failed");
+            return OptionValue{"0"};
+        }, test::ignoreNotifications})), "Connect the list");
+        const auto dialog = test::requireValue(ui.addDialog("dialog", {list}, list, background, [](bool) {}));
+        check(bool(dialog.open()), "Open the dialog");
+        const auto root = layout::modal(layout::component(background), layout::component(list), dialog);
+        FakeMeasure measure; ScrollState scroll;
+        remaining = failing;
+        const auto frame = arrange(root, ui, webAppearance(), measure, 600, 300, 1, scroll);
+        if (remaining > 0) {
+            check(frame.result && frame.modal && verticalScrollRegions(frame) == 1, "The dialog's content scrolls inside the panel");
+            break;
+        }
+        ++failures;
+        check(frame.result.status == Status::failed && frame.items.empty() && frame.regions.empty() && ui.stopReason(),
+              "A failed read ends the arrangement with an empty failed frame");
+    }
+    check(failures > 0, "The arrangement reads the list");
+}
+
 void dialogContentThatScrollsItselfGetsNoSecondScrollRegion() {
     ButtonDialog page(8);
     ScrollState own;
@@ -902,6 +933,7 @@ TEST(layout, 307_dialog_that_fits_has_no_scroll_region_and_keeps_its_placement) 
 
 TEST(layout, 307_dialog_taller_than_the_window_scrolls_inside_the_panel) {
     dialogContentTallerThanTheWindowScrollsInsideThePanel();
+    dialogContentWhoseSourceFailsEndsTheArrangement();
 }
 
 TEST(layout, 307_dialog_content_with_its_own_scroll_gets_no_second_region) {

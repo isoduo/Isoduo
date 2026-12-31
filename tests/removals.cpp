@@ -2208,6 +2208,23 @@ void scrollRechecksItsDecisionAfterTheCapture() {
         EXPECT_EQ(*moved.get(), change == ScrollChangeKind::offsetMoved);
         EXPECT_EQ(world.page.offset, change == ScrollChangeKind::offsetMoved ? 44 : change == ScrollChangeKind::offsetReachedTheEnd ? maximum : 0);
     }
+    // A drag past a text field's edge scrolls one line from where the read left the field.
+    for (const bool below : {true, false}) {
+        SCOPED_TRACE(below ? "drag below the field" : "drag above the field");
+        ScrollWorld world;
+        const auto field = std::get<TextFieldHandle>(createScrolled(world.ui, ScrolledKind::textField));
+        check(bool(field.setScrollLine(below ? 0 : 4)), "Start at one end");
+        const auto frame = world.show(field);
+        const auto view = frame.find(field)->view;
+        world.duringRead = [&] { check(bool(field.setScrollLine(2)), "A source read scrolls the field"); };
+        const auto moved = frame.selectTo(world.ui, field, view.text.x, below ? view.text.y + view.text.h + 5 : view.text.y - 5);
+        EXPECT_FALSE(world.duringRead);
+        ASSERT_TRUE(bool(moved));
+        EXPECT_TRUE(*moved.get());
+        EXPECT_EQ(test::requireValue(field.scrollLine()), below ? 3u : 1u);
+        // Lines start at 0, 4, 8, 14, 19 and 24, and two are visible.
+        EXPECT_EQ(detail::access(world.ui).editSnapshot("scrolling")->selection.caret, below ? 19u : 4u);
+    }
 }
 }
 namespace {

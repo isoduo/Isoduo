@@ -237,6 +237,17 @@ Query<bool> Frame::selectTo(Ui& ui, const TextFieldHandle& handle, int x, int y)
         };
         if (auto access = admit(); !access) return {access.status, std::move(access.message), {}};
 
+        // The capture runs application reads, which may scroll the field or arrange this frame anew: ask where the
+        // field is only after them.
+        detail::UiState::OperationScope operation(&owner, true);
+        if (auto access = operation.beginRechecked(admit); !access)
+            return {access.status, std::move(access.message), {}};
+        p = find(handle);
+        if (!p) return {Status::ok, {}, false};
+        auto before = owner.pointerSelection(identity);
+        if (!before) return {before.status, std::move(before.message), {}};
+        if (before.value->composing) return {Status::busy, u"Finish or cancel text composition first", {}};
+
         detail::TextHit caret;
         unsigned cell;
         std::optional<unsigned> scrollTo;
@@ -262,13 +273,6 @@ Query<bool> Frame::selectTo(Ui& ui, const TextFieldHandle& handle, int x, int y)
             else if (y >= bottom && first + view.visible < count) scrollTo = first + 1;
             if (scrollTo) scrolledHit = hit(*scrollTo);
         }
-
-        detail::UiState::OperationScope operation(&owner, true);
-        if (auto access = operation.beginRechecked(admit); !access)
-            return {access.status, std::move(access.message), {}};
-        auto before = owner.pointerSelection(identity);
-        if (!before) return {before.status, std::move(before.message), {}};
-        if (before.value->composing) return {Status::busy, u"Finish or cancel text composition first", {}};
         const bool scrolled = scrollTo && owner.scrollLinesTo(id, *scrollTo);
         if (scrolled) {
             if (auto access = admit(); !access) return {access.status, std::move(access.message), {}};

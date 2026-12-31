@@ -659,6 +659,7 @@ struct Arranger {
             if (ownScroll) placeViewport(content, *ownScroll, false, inner, modalItems);
             else place(content, inner, modalItems);
             inModal = false;
+            if (ui.stopped()) return 0;  // the viewport may have ended before it added its region
             // The wheel scrolls from anywhere on the panel, its padding included.
             if (ownScroll) frame.regions[regionStart].clip = panel;
             for (auto i = regionStart; i < frame.regions.size(); ++i) {
