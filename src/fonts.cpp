@@ -72,11 +72,18 @@ struct Snapshot {
     // MSVC's node-based containers can allocate a sentinel during a move.
     Snapshot(Snapshot&&) noexcept(false) = default;
 };
+// The snapshot lasts for the whole process, so check for font changes first. GetSystemFontSet alone can still
+// miss a font that was installed moments ago.
+HRESULT currentFontSet(IDWriteFactory3* factory, IDWriteFontSet** set) {
+    ComPtr<IDWriteFontCollection1> collection;
+    const HRESULT result=factory->GetSystemFontCollection(FALSE,&collection,TRUE);
+    return FAILED(result)?result:collection->GetFontSet(set);
+}
 const Snapshot& snapshot() {
  static const Snapshot value=[] {
-    Snapshot out; ComPtr<IDWriteFactory6> factory; ComPtr<IDWriteFontSet1> set;
-    out.error=DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory6),reinterpret_cast<IUnknown**>(factory.GetAddressOf()));
-    if(SUCCEEDED(out.error)) out.error=factory->GetSystemFontSet(FALSE,&set);
+    Snapshot out; ComPtr<IDWriteFactory3> factory; ComPtr<IDWriteFontSet> set;
+    out.error=DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory3),reinterpret_cast<IUnknown**>(factory.GetAddressOf()));
+    if(SUCCEEDED(out.error)) out.error=currentFontSet(factory.Get(),&set);
     if(FAILED(out.error)) {
 #ifndef NDEBUG
         OutputDebugStringW(L"font.catalog_unavailable\n");

@@ -215,6 +215,18 @@ int testInstalledDiscovery(const wchar_t* unrelatedFile) {
     return 0;
 }
 
+const char* unrefreshedSetState() {
+    ComPtr<IDWriteFactory3> factory;
+    ComPtr<IDWriteFontSet> set, matches;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory3),
+                                   reinterpret_cast<IUnknown**>(factory.GetAddressOf()))) ||
+        FAILED(factory->GetSystemFontSet(&set)))
+        return "unavailable";
+    const DWRITE_FONT_PROPERTY family{DWRITE_FONT_PROPERTY_ID_TYPOGRAPHIC_FAMILY_NAME, L"Ubuntu", L""};
+    if (FAILED(set->GetMatchingFonts(&family, 1, &matches))) return "unavailable";
+    return matches->GetFontCount() ? "has Ubuntu" : "lacks Ubuntu";
+}
+
 struct Registration {
     std::filesystem::path path;
     HKEY key = nullptr;
@@ -270,6 +282,9 @@ int wmain(int argc, wchar_t** argv) {
     SendMessageTimeoutW(HWND_BROADCAST, WM_FONTCHANGE, 0, 0, SMTO_ABORTIFHUNG, 500, nullptr);
     if (const auto registration = verifyRegistration(font.path); registration != 0) return registration;
 
+    // Record whether an unrefreshed shared set already has the font. The catalog must list it either way.
+    std::cout << "PR03 shared system set before the catalog query: " << unrefreshedSetState() << '\n';
+
     const auto catalog = isoduo::systemFontCatalog();
     if (!catalog || !*catalog.get()) {
         std::cerr << "PR03 FAIL catalog query\n";
@@ -279,8 +294,13 @@ int wmain(int argc, wchar_t** argv) {
     settings.fontFamily = u"Ubuntu";
     const auto& families = **catalog.get();
     const auto resolved = families.resolve(settings);
-    if (!resolved || !test::primaryFamily(u"Ubuntu", families.contains(u"Ubuntu"), *resolved.get())) {
-        std::cerr << "PR03 FAIL registered Ubuntu absent from catalog or primary resolution\n";
+    const bool listed = families.contains(u"Ubuntu");
+    if (!resolved || !test::primaryFamily(u"Ubuntu", listed, *resolved.get())) {
+        std::cerr << "PR03 FAIL registered Ubuntu is " << (listed ? "listed" : "not listed") << " among "
+                  << families.families().size() << " families and "
+                  << (!resolved ? "resolution failed"
+                      : (*resolved.get()).primary == u"Ubuntu" ? "resolved as primary" : "not resolved as primary")
+                  << '\n';
         return 1;
     }
     std::cout << "PR03 PASS registered Ubuntu listed and resolved as primary\n";
