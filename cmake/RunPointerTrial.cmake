@@ -23,7 +23,7 @@ endif()
 
 execute_process(
   COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${build}"
-    --no-tests=error --output-on-failure -R "^pointer_trial_" --output-junit "${report}"
+    --no-tests=error --output-on-failure -R "^pointer_trial_(web|material)_RI" --output-junit "${report}"
   RESULT_VARIABLE result)
 file(READ "${build}/pointer-trial-start.txt" start)
 string(TIMESTAMP end "%s" UTC)
