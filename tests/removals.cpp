@@ -666,7 +666,7 @@ void retainedFramesRejectRemovedScrollRegions() {
                 for (int i = 0; i < 30; ++i) items.push_back({{std::to_string(i)}, u"Option"});
                 if (view == View::list) return test::requireValue(ui.addList({.id = "scrolling"}, items));
                 auto dropdown = test::requireValue(ui.addDropdown({.id = "scrolling", .label = u"Dropdown"}, items));
-                dropdown.connectSource({[] { return std::optional<OptionValue>{{"0"}}; }, [](std::function<void()>) { return [] {}; }});
+                dropdown.connectSource({[] { return std::optional<OptionValue>{{"0"}}; }, test::ignoreNotifications});
                 dropdown.connectConfirmed([](const auto&) { return Result{}; });
                 check(bool(dropdown.open()), "The scrolling dropdown opens");
                 return dropdown;
@@ -2011,7 +2011,7 @@ ComponentHandle createScrolled(Ui& ui, ScrolledKind subject) {
     std::vector<OptionItem> items;
     for (int i = 0; i < 30; ++i) items.push_back({{std::to_string(i)}, u"Option"});
     auto dropdown = test::requireValue(ui.addDropdown({.id = "scrolling", .label = u"Dropdown"}, items));
-    check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"0"}}; }, [](std::function<void()>) { return [] {}; }})) &&
+    check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"0"}}; }, test::ignoreNotifications})) &&
           bool(dropdown.connectConfirmed([](const auto&) { return Result{}; })) && bool(dropdown.open()), "The scrolling dropdown opens");
     return dropdown;
 }
@@ -2175,7 +2175,7 @@ struct KeyWorld : ScrollWorld {
     DialogHandle dialog;
     KeyWorld() {
         field = addField();
-        check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"a"}}; }, [](std::function<void()>) { return [] {}; }})) &&
+        check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"a"}}; }, test::ignoreNotifications})) &&
               bool(dropdown.connectConfirmed([](const auto&) { return Result{}; })), "The dropdown is connected");
         const auto accept = test::requireValue(ui.addButton({.id = "accept", .label = u"Accept"}));
         check(bool(accept.bind([this] { ++other; return Result{}; })), "Bind the dialog's button");
