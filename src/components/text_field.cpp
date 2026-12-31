@@ -233,7 +233,6 @@ public:
     // A semantic verb, run from the declaration the typed handle uses; nullopt: not this type's verb.
     std::optional<Result> perform(const PerformContext& context) const override {
         auto c = context.write();
-        const Id id = context.ref.id;  // a callback may change the caller's reference
         // The layout, scroll and word verbs.
         if (!context.ref.item && isFlowVerb(context.verb)) {
             const auto flow = [&](std::string_view name, const auto* value) -> Result {

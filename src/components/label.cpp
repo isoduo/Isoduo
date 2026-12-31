@@ -79,7 +79,6 @@ template <> struct TypeModule<LabelHandle> {
     static std::optional<Result> perform(const PerformContext& context) {
         if (context.ref.item) return std::nullopt;
         auto c = context.write();
-        const Id id = context.ref.id;  // a callback may change the caller's reference
         if (context.verb == Verb::setWritingMode || context.verb == Verb::setVerticalDigits) {
             // These act for a user: not on a hidden label, nor behind a modal dialog.
             if (auto access = c.available(); !access) return access;
