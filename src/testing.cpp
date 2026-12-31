@@ -1,4 +1,5 @@
 #include <isoduo/testing.hpp>
+#include <algorithm>
 #include <locale>
 #include <sstream>
 #include "core_internal.hpp"
@@ -246,16 +247,14 @@ PointerResult TestingSession::click(const NodeSnapshot& target) {
         if (!snapshot.bounds) return pointerFailure(Status::notFound, u"Target has no visible bounds");
         const auto bounds = *snapshot.bounds;
         const auto handle = state.layoutHandle(target.ref.id);
-        std::optional<std::size_t> optionIndex;
         std::vector<OptionSnapshot> items;
         if (target.ref.item) {
             auto owner = state.describe(target.ref.id);
             if (!owner || state.layoutHandle(target.ref.id) != handle) return pointerFailure(Status::notFound);
             if (!owner->enabled) return pointerFailure(Status::disabled);
             items = std::move(owner->items);
-            for (std::size_t index = 0; index < items.size(); ++index)
-                if (items[index].value == *target.ref.item) optionIndex = index;
-            if (!optionIndex) return pointerFailure(Status::notFound);
+            if (std::none_of(items.begin(), items.end(), [&](const auto& item) { return item.value == *target.ref.item; }))
+                return pointerFailure(Status::notFound);
         }
         const int x = bounds.x + bounds.w / 2;
         const int y = bounds.y + bounds.h / 2;
@@ -266,7 +265,7 @@ PointerResult TestingSession::click(const NodeSnapshot& target) {
             if (hit) report.hit = NodeRef{hit->id};
             if (hit && hit->component == handle && option && *option < items.size())
                 report.hit->item = items[*option].value;
-            if (hit && hit->component == handle && (!optionIndex || option == optionIndex) &&
+            if (hit && hit->component == handle && (!target.ref.item || report.hit->item == target.ref.item) &&
                 state.layoutHandle(target.ref.id) == handle)
                 return true;
             report.result = {Status::notFound, u"Pointer did not hit the requested target"};
@@ -282,6 +281,10 @@ PointerResult TestingSession::click(const NodeSnapshot& target) {
             return report;
         }
         input.host.arrange();
+        if (target.ref.item) {  // the press or the page may have reordered the options
+            auto owner = state.describe(target.ref.id);
+            items = owner ? std::move(owner->items) : std::vector<OptionSnapshot>{};
+        }
         input.host.pointer({detail::PointerAction::release, x, y, false, input.timestamp()}, &check);
         report.captured = input.captured;
         return report;

@@ -332,6 +332,42 @@ void handlersUseTheSubstituteClipboard() {
           "A semantic paste reads the substitute");
 }
 
+// The page may reorder the options once the press has focused the list: the click names the option it released over.
+void clickReportsTheOptionItReleasedOver(bool reorder) {
+    FixedMeasure measure;
+    auto created = TestingSession::create();
+    check(bool(created), "Create a session for a list");
+    auto& session = **created.get();
+    auto& ui = **session.ui().get();
+    const OptionItem first{{"first"}, u"First"}, second{{"second"}, u"Second"};
+    auto list = ui.addList({.id = "list"}, {first, second});
+    std::optional<OptionValue> model;
+    check(list && list.get()->connectSource({[&] { return model; }, [](std::function<void()>) { return [] {}; }}) &&
+          list.get()->connectImmediate([&](const Change<ListHandle>& change) { model = change.value; return Result{}; }),
+          "Connect the list");
+    bool pending = reorder;
+    check(bool(session.setPointerPage(webAppearance(), measure, [&] {
+        const auto node = ui.semantics().get({"list"});
+        if (pending && node && node.get()->focused) {
+            pending = false;
+            check(bool(list.get()->setItems({second, first})), "Reorder the options");
+        }
+        return layout::component(*list.get());
+    }, 320, 240)), "Show the list");
+    const NodeRef row{"list", OptionValue{"first"}};
+    const auto target = session.node(row);
+    check(bool(target), "Resolve the option");
+    const auto clicked = session.click(*target.get());
+    check(!pending && clicked.requested == row && !clicked.captured, "The gesture ends after any reorder");
+    if (!reorder) {
+        check(clicked && clicked.hit == row && model == OptionValue{"first"}, "An option that stays is chosen");
+        return;
+    }
+    check(clicked.hit == NodeRef{"list", OptionValue{"second"}} && clicked.result.status == Status::notFound,
+          "The click reports the option now under it");
+    check(!model, "The option that moved away is not chosen");
+}
+
 int main() {
     const auto counts = combinedInputAndFrames();
     TestingTrace trace(TraceFixtureKind::editor);
@@ -351,6 +387,8 @@ int main() {
     expiredPointerBorrow();
     occlusionAndEvents();
     scrollAndVisibility();
+    clickReportsTheOptionItReleasedOver(false);
+    clickReportsTheOptionItReleasedOver(true);
     rejectedCallsAreDiagnosed();
     handlersUseTheSubstituteClipboard();
 }
