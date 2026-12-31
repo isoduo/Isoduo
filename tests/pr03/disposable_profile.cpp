@@ -282,7 +282,9 @@ int wmain(int argc, wchar_t** argv) {
     SendMessageTimeoutW(HWND_BROADCAST, WM_FONTCHANGE, 0, 0, SMTO_ABORTIFHUNG, 500, nullptr);
     if (const auto registration = verifyRegistration(font.path); registration != 0) return registration;
 
-    // Record whether an unrefreshed shared set already has the font. The catalog must list it either way.
+    // Record whether a shared set read without a refresh already has the font. This read uses the catalog's
+    // shared factory type, so the state it reports can differ from a run without it. The catalog must list
+    // the font either way.
     std::cout << "PR03 shared system set before the catalog query: " << unrefreshedSetState() << '\n';
 
     const auto catalog = isoduo::systemFontCatalog();
