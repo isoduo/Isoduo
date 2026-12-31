@@ -2217,7 +2217,12 @@ void tabOrderAndLabelsFollowInsertionAndRemoval() {
     checkTabOrder(ui, {"d", "b", "a", "c"});
     checkChildren({{"d"}, {"b.label"}, {"b"}, {"a"}, {"b.help"}, {"c"}});
 
-    check(bool(box.remove()), "Remove from the middle of the order");
+    check(bool(first.bind([&] {
+        const auto removed = box.remove();
+        // The component is still stored until the action ends.
+        checkChildren({{"d"}, {"b.label"}, {"a"}, {"b.help"}, {"c"}});
+        return removed;
+    })) && bool(first.invoke()), "Remove from the middle of the order during an action");
     checkTabOrder(ui, {"d", "a", "c"});
     checkChildren({{"d"}, {"b.label"}, {"a"}, {"b.help"}, {"c"}});
     box = test::requireValue(ui.addCheckbox({.id = "b", .label = u"Fallback"}));
