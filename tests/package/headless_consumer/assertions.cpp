@@ -27,8 +27,9 @@ TEST(TestingAssertions, SemanticText) {
     auto& ui = **session.ui().get();
     auto field = ui.addTextField({.id = "name", .label = u"Display name"});
     ASSERT_TRUE(field);
-    ASSERT_TRUE(field.get()->connectSource({[] { return std::u16string(u"Ada"); },
-                                            [](std::function<void()>) { return [] {}; }}));
+    // MSVC 14.44 crashes with C1001 when these nested lambdas are written inside the assertion.
+    auto subscribe = [](std::function<void()>) { return [] {}; };
+    ASSERT_TRUE(field.get()->connectSource({[] { return std::u16string(u"Ada"); }, subscribe}));
 
     EXPECT_TRUE(hasText(session, {"name"}, u"Ada"));
     EXPECT_TRUE(hasName(session, {"name"}, u"Display name"));
