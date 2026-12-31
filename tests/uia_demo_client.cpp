@@ -7,6 +7,7 @@
 #include <wrl/client.h>
 #include <stdexcept>
 #include <string>
+#include <vector>
 #include <atomic>
 #include <iostream>
 #include "uia_pattern_drivers.hpp"
@@ -106,6 +107,35 @@ void require(bool condition, const char* failure) {
 }
 
 struct Unavailable : std::runtime_error { using std::runtime_error::runtime_error; };
+
+// True when the process runs one of the Windows shell programs that draw the taskbar and its menus.
+bool shellProcess(DWORD pid) {
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return false;
+    wchar_t path[MAX_PATH]{};
+    DWORD length = MAX_PATH;
+    const bool read = QueryFullProcessImageNameW(process, 0, path, &length);
+    CloseHandle(process);
+    if (!read) return false;
+    const std::wstring_view full(path, length);
+    const std::wstring name(full.substr(full.find_last_of(L'\\') + 1));
+    for (const wchar_t* shell : {L"explorer.exe", L"ShellExperienceHost.exe", L"StartMenuExperienceHost.exe", L"ShellHost.exe"})
+        if (_wcsicmp(name.c_str(), shell) == 0) return true;
+    return false;
+}
+
+std::vector<Element> findAll(IUIAutomationElement* root, TreeScope scope, IUIAutomationCondition* condition) {
+    ComPtr<IUIAutomationElementArray> found;
+    int count = 0;
+    std::vector<Element> result;
+    if (!root || !condition || FAILED(root->FindAll(scope, condition, &found)) || !found ||
+        FAILED(found->get_Length(&count))) return result;
+    for (int i = 0; i < count; ++i) {
+        Element element;
+        if (SUCCEEDED(found->GetElement(i, &element)) && element) result.push_back(element);
+    }
+    return result;
+}
 
 struct DemoTrial {
     Search child;
@@ -242,8 +272,93 @@ struct DemoTrial {
         }
     }
 
+    // The demo's own taskbar button. The host was started with an AppUserModelID that contains its process
+    // ID, and the taskbar reports that ID as the button's AutomationId (with an "Appid: " prefix on Windows 11).
+    Element taskbarButton() const {
+        const HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+        DWORD pid = 0;
+        ComPtr<IUIAutomationElement> taskbar;
+        if (!tray || !GetWindowThreadProcessId(tray, &pid) || !shellProcess(pid) ||
+            FAILED(uia->ElementFromHandle(tray, &taskbar)) || !taskbar)
+            throw Unavailable("no Explorer taskbar");
+        const std::wstring id = uiaDemo::taskbarIdPrefix + std::to_wstring(child.pid);
+        ComPtr<IUIAutomationCondition> plain, prefixed, either;
+        VARIANT value{};
+        value.vt = VT_BSTR;
+        value.bstrVal = SysAllocString(id.c_str());
+        const HRESULT first = uia->CreatePropertyCondition(UIA_AutomationIdPropertyId, value, &plain);
+        VariantClear(&value);
+        value.vt = VT_BSTR;
+        value.bstrVal = SysAllocString((L"Appid: " + id).c_str());
+        const HRESULT second = uia->CreatePropertyCondition(UIA_AutomationIdPropertyId, value, &prefixed);
+        VariantClear(&value);
+        require(SUCCEEDED(first) && SUCCEEDED(second) &&
+                SUCCEEDED(uia->CreateOrCondition(plain.Get(), prefixed.Get(), &either)), "taskbar condition");
+        std::vector<Element> buttons;
+        for (int i = 0; i < 50 && buttons.empty(); ++i) {
+            buttons = findAll(taskbar.Get(), TreeScope_Descendants, either.Get());
+            if (buttons.empty()) Sleep(100);
+        }
+        if (buttons.empty()) throw Unavailable("the taskbar shows no button with the demo's ID");
+        if (buttons.size() != 1) throw Unavailable("more than one taskbar button has the demo's ID");
+        return buttons.front();
+    }
+
+    // Every invocable "Close window" entry that a shell process is showing. The name is the English one.
+    std::vector<Element> closeCommands() const {
+        ComPtr<IUIAutomationElement> desktop;
+        ComPtr<IUIAutomationCondition> any, named, invocable, both;
+        VARIANT name{}, available{};
+        name.vt = VT_BSTR;
+        name.bstrVal = SysAllocString(L"Close window");
+        available.vt = VT_BOOL;
+        available.boolVal = VARIANT_TRUE;
+        const bool ready = SUCCEEDED(uia->GetRootElement(&desktop)) && SUCCEEDED(uia->CreateTrueCondition(&any)) &&
+            SUCCEEDED(uia->CreatePropertyCondition(UIA_NamePropertyId, name, &named)) &&
+            SUCCEEDED(uia->CreatePropertyCondition(UIA_IsInvokePatternAvailablePropertyId, available, &invocable)) &&
+            SUCCEEDED(uia->CreateAndCondition(named.Get(), invocable.Get(), &both));
+        VariantClear(&name);
+        require(ready, "taskbar menu condition");
+        std::vector<Element> result;
+        for (const auto& window : findAll(desktop.Get(), TreeScope_Children, any.Get())) {
+            int pid = 0;
+            if (FAILED(window->get_CurrentProcessId(&pid)) || !shellProcess(static_cast<DWORD>(pid))) continue;
+            for (const auto& command : findAll(window.Get(), TreeScope_Subtree, both.Get())) result.push_back(command);
+        }
+        return result;
+    }
+
+    // Close the demo with the shell's own command: the "Close window" entry of its button's context menu.
+    void taskbarClose() const {
+        const auto button = taskbarButton();
+        // An entry that is already showing could belong to another application's button.
+        auto commands = closeCommands();
+        for (const ULONGLONG until = GetTickCount64() + 2000; !commands.empty() && GetTickCount64() < until;) {
+            Sleep(100);
+            commands = closeCommands();
+        }
+        if (!commands.empty()) throw Unavailable("another shell Close window entry is already showing");
+        ComPtr<IUIAutomationElement3> menuSource;
+        if (FAILED(button.As(&menuSource)) || !menuSource || FAILED(menuSource->ShowContextMenu()))
+            throw Unavailable("the taskbar button offers no context menu");
+        for (const ULONGLONG until = GetTickCount64() + 5000; commands.empty() && GetTickCount64() < until;) {
+            commands = closeCommands();
+            if (commands.empty()) Sleep(100);
+        }
+        ComPtr<IUIAutomationInvokePattern> close;
+        if (commands.size() != 1 ||
+            FAILED(commands.front()->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&close))) || !close) {
+            SetForegroundWindow(child.window);  // best effort: dismisses a menu that was left open
+            throw Unavailable(commands.empty() ? "the taskbar menu offers no Close window entry"
+                                               : "the taskbar menu's Close window entry is ambiguous");
+        }
+        require(SUCCEEDED(close->Invoke()), "taskbar Close window failed");
+    }
+
     void requestClose(std::wstring_view route) const {
-        if (route == L"alt_f4") {
+        if (route == L"taskbar_close") {
+            taskbarClose();
+        } else if (route == L"alt_f4") {
             send(WM_SYSKEYDOWN, VK_F4, (1L << 29) | 1);
         } else if (route == L"system_close") {
             send(WM_SYSCOMMAND, SC_CLOSE, 0);
@@ -304,7 +419,9 @@ int wmain(int argc, wchar_t** argv) {
         return 77;
     }
     if ((argc != 3 && !trial) || FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return 1;
-    std::wstring command = L"\"" + std::wstring(argv[1]) + L"\" " + argv[2]; STARTUPINFOW si{sizeof(si)}; PROCESS_INFORMATION pi{};
+    std::wstring command = L"\"" + std::wstring(argv[1]) + L"\" " + argv[2];
+    if (trial && std::wstring_view(argv[3]) == L"taskbar_close") command += L" --taskbar-id";
+    STARTUPINFOW si{sizeof(si)}; PROCESS_INFORMATION pi{};
     if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) return 1; CloseHandle(pi.hThread);
     Search s{pi.dwProcessId}; for (int i = 0; i < 100 && !s.window; ++i) { EnumWindows(findWindow, reinterpret_cast<LPARAM>(&s)); Sleep(100); }
     IUIAutomation* uia = nullptr; IUIAutomationElement* root = nullptr; bool ok = s.window && SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))) && SUCCEEDED(uia->ElementFromHandle(s.window, &root)) && root;

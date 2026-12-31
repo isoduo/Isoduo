@@ -711,7 +711,7 @@ if(ISODUO_BUILD_DESKTOP AND WIN32)
       set_tests_properties(uia_readiness_${appearance} PROPERTIES TIMEOUT 60)
       add_test(NAME uia_demo_${appearance} COMMAND isoduo_uia_demo_client $<TARGET_FILE:isoduo_uia_demo_host> ${appearance})
       if(ISODUO_TEST_DEMO_INTERACTIONS)
-        foreach(route IN ITEMS alt_f4 title_bar system_close field_pointer field_keyboard row_pointer row_keyboard)
+        foreach(route IN ITEMS alt_f4 title_bar system_close taskbar_close field_pointer field_keyboard row_pointer row_keyboard)
           add_test(NAME demo_trial_${route}_${appearance}
             COMMAND isoduo_uia_demo_client $<TARGET_FILE:isoduo_uia_demo_host> ${appearance} ${route})
           set_tests_properties(demo_trial_${route}_${appearance} PROPERTIES

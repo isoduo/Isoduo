@@ -230,7 +230,8 @@ Before promotion, require 20 consecutive first-attempt passes on fresh hosted pr
 Use a fresh Windows clang-cl Release build on an isolated interactive desktop.
 Keep these opt-in cases separate from the UIA reliability trial and ordinary
 verification. Each case launches its own demo host with in-memory settings.
-The host fails on any save. No case sends global input or operates Explorer.
+The host fails on any save. No case sends global input. Only `taskbar_close`
+operates Explorer, and only the demo's own taskbar button and its menu.
 
 ```powershell
 cmake --preset windows-clang-cl-release -DISODUO_TEST_DEMO_INTERACTIONS=ON
@@ -238,25 +239,35 @@ cmake --build --preset windows-clang-cl-release --target isoduo_uia_demo_client 
 ctest --preset windows-clang-cl-release -L '^demo-interaction-trial$' --no-tests=error --output-on-failure --output-junit demo-interactions.xml
 ```
 
-Require these seven `demo_trial_<route>_<appearance>` results in each of
+Require these eight `demo_trial_<route>_<appearance>` results in each of
 `web` and `material`. Keep the matched UA01–UA07, UA12 and UIA18 results
 above. Reuse `settings_close_host` for file bytes and reopen behavior.
 
 | Routes | Repeat covered by a matching result |
 | --- | --- |
 | `title_bar`, `alt_f4`, `system_close` | Invoke the title-bar Close button through Windows accessibility, deliver the Alt+F4 system key message or deliver the Close system command. Each must show “Save changes?” twice. Cancel keeps the edited checkbox value. Don't Save exits zero without saving. |
+| `taskbar_close` | Give the demo process its own AppUserModelID, find the one button with that ID under `Shell_TrayWnd`, open its context menu through UI Automation and invoke the shell's "Close window" entry. The client sends no close message. The prompt, Cancel and Don't Save results must match the three routes above. |
 | `field_pointer`, `field_keyboard` | Open Search by right-button messages or the Menu key. Check disabled Copy and enabled Select All with English labels and shortcuts. Invoke Select All, read back exactly `sample` as the selection and verify focus returns to Search. |
 | `row_pointer`, `row_keyboard` | Right-click T003 after selecting T001, or use the Menu key on T002. Check enabled Edit and Delete with English labels and shortcuts. Edit must open Template 03 or Template 02 respectively. Cancel returns focus to the list. |
 
-Record the SHA, configuration, all 14 first-attempt outcomes and elapsed
+Record the SHA, configuration, all 16 first-attempt outcomes and elapsed
 runner minutes including setup. Exit 77 reports an unavailable capability.
 Missing, skipped, failed, cancelled or stale cases earn no credit. Require
 20 consecutive complete first-attempt hosted passes before considering
 promotion. Investigate each failure and retain the first result. Hosted cost
 and stability are pending. No checklist step changes yet.
 
-Keep CR05 for physical input and actual taskbar Close in an isolated shell.
-The system command alone cannot establish Explorer delivery. Keep CR09-real
+An unavailable `taskbar_close` result means that the route did not run: there
+is no Explorer taskbar, the demo's button cannot be identified without doubt,
+or the taskbar offers no context menu with an invocable "Close window" entry
+(the English shell name). The printed reason says which. It is neither a
+product pass nor a product failure, and the inventory rejects the run as
+incomplete. A shell command that is invoked but does not open the save prompt
+is a failure.
+
+Keep CR05 for physical input in an isolated shell, including taskbar Close by
+mouse. The system command alone cannot establish Explorer delivery; only a
+passing `taskbar_close` result does. Keep CR09-real
 for actual IME composition and Narrator trials for speech and usability.
 
 ## Presentation and diagnostics
