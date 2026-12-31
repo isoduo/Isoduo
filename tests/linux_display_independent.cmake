@@ -3,6 +3,9 @@ set(runner "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/TestLinuxDisplayIndependent.cm
 string(RANDOM LENGTH 12 suffix)
 set(root "${CMAKE_CURRENT_BINARY_DIR}/display-independent-${suffix}")
 set(ENV{GITHUB_SHA} aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)
+set(ENV{GITHUB_RUN_ATTEMPT} 1)
+# Synthetic results must not reach the real job summary.
+unset(ENV{GITHUB_STEP_SUMMARY})
 file(WRITE "${root}/environment.cmake" [=[
 foreach(key IN ITEMS DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS)
   if(DEFINED ENV{${key}})
@@ -19,7 +22,8 @@ foreach(key IN ITEMS DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_RUNTIME_DIR DBUS
   set(ENV{${key}} inherited)
 endforeach()
 set(expected linux_fonts linux_preferences linux_desktop_startup linux_keys x11_ime wayland_ime
-  linux_render_verify_args linux_demo_perf_report settings_startup_linux host_session host_session_frame host_session_pointer)
+  linux_render_verify_args linux_demo_perf_report settings_startup_linux host_session host_session_frame host_session_pointer
+  host_session_scrolling)
 list(LENGTH expected expectedCount)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/LinuxDisplayIndependentCases.cmake")
@@ -42,6 +46,8 @@ function(check scenario diagnostic)
   foreach(name IN LISTS linux_display_independent_cases)
     if((scenario STREQUAL "missing-individual" AND name STREQUAL "host_session_frame.last_transition_hands_off_its_endpoint") OR
         (scenario STREQUAL "missing-host-session" AND name STREQUAL "host_session.HostSession.staleFrameDoesNotReadAReplacement") OR
+        (scenario STREQUAL "missing-host-scrolling" AND
+          name STREQUAL "host_session_scrolling.HostSessionScrolling.clippingDefersARequest") OR
         (scenario STREQUAL "missing" AND name MATCHES "^linux_keys[.]"))
       continue()
     endif()
@@ -65,7 +71,7 @@ function(check scenario diagnostic)
       "add_test(linux_fonts.LinuxFonts.resolveFixture \"${CMAKE_COMMAND}\" -E true)\n")
   endif()
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${dir}" -DPRESET=linux-clang-release
-    -P "${runner}" RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
+    "-DREPORT_DIR=${dir}/report" -P "${runner}" RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
   if(diagnostic STREQUAL "")
     if(NOT result STREQUAL "0")
       message(FATAL_ERROR "Expected a complete successful inventory. ${output}${error}")
@@ -73,8 +79,12 @@ function(check scenario diagnostic)
   elseif(result STREQUAL "0" OR NOT "${output}${error}" MATCHES "${diagnostic}")
     message(FATAL_ERROR "Expected rejection for ${diagnostic}. ${output}${error}")
   endif()
-  if(scenario MATCHES "^(missing|missing-individual|missing-host-session|duplicate|mismatch|unavailable|stale)$")
+  if(scenario MATCHES "^(missing|missing-individual|missing-host-session|missing-host-scrolling|duplicate|mismatch|unavailable|stale)$")
     return()
+  endif()
+  if(NOT EXISTS "${dir}/report/first.xml" OR NOT EXISTS "${dir}/report/summary.md"
+      OR EXISTS "${dir}/report/retry.xml")
+    message(FATAL_ERROR "Expected one reported run without a retry for ${scenario}")
   endif()
   file(STRINGS "${dir}/outputs" lines)
   list(POP_FRONT lines start)
@@ -98,6 +108,7 @@ endfunction()
 
 check(missing-individual "Missing registration for[ \r\n]+host_session_frame[.]last_transition_hands_off_its_endpoint")
 check(missing-host-session "Missing registration for[ \r\n]+host_session[.]HostSession[.]staleFrameDoesNotReadAReplacement")
+check(missing-host-scrolling "Missing registration for[ \r\n]+host_session_scrolling[.]HostSessionScrolling[.]clippingDefersARequest")
 check(complete "")
 check(missing "Missing registration for[ \r\n]+linux_keys")
 check(duplicate "Unexpected or duplicate registration")

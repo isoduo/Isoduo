@@ -307,6 +307,52 @@ if(result EQUAL 0 OR summary MATCHES "`(install|left_out|old)`"
   message(FATAL_ERROR "Expected the failing nested scenario by name: ${summary}")
 endif()
 
+# A partial build repeats placeholders for programs it did not build.
+file(WRITE "${package}/partial/CTestTestfile.cmake"
+  "add_test(built \"${CMAKE_COMMAND}\" -E true)\n"
+  "add_test(other_NOT_BUILT \"${CMAKE_COMMAND}\" -E false)\n"
+  "add_test(other_NOT_BUILT \"${CMAKE_COMMAND}\" -E false)\n")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${package}/partial"
+  "-DREPORT_DIR=${package}/partial/results" -DCASE=built
+  -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/RunCTestReport.cmake" COMMAND_ERROR_IS_FATAL ANY)
+
+# Desktop steps pass their per-test limit through the report.
+file(WRITE "${package}/slow/CTestTestfile.cmake"
+  "add_test(slow \"${CMAKE_COMMAND}\" -E sleep 5)\n")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${package}/slow"
+  "-DREPORT_DIR=${package}/slow/results" -DTIMEOUT=1 -DRETRY=OFF
+  -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/RunCTestReport.cmake"
+  RESULT_VARIABLE result OUTPUT_QUIET ERROR_QUIET)
+file(READ "${package}/slow/results/summary.md" summary)
+if(result EQUAL 0 OR NOT summary MATCHES "`slow` / fail" OR NOT summary MATCHES "--timeout 1 ")
+  message(FATAL_ERROR "Expected the report to apply its time limit: ${summary}")
+endif()
+
+# A desktop step must publish a case report and never repeat a window test.
+# Advisory DG03 writes its own JUnit file, and static analysis opens no window.
+function(require_reports workflow from to)
+  file(READ "${CMAKE_CURRENT_LIST_DIR}/../.github/workflows/${workflow}.yml" yaml)
+  string(FIND "${yaml}" "\n  ${from}:" start)
+  string(SUBSTRING "${yaml}" ${start} -1 job)
+  if(to)
+    string(FIND "${job}" "\n  ${to}:" end)
+    string(SUBSTRING "${job}" 0 ${end} job)
+  endif()
+  string(REGEX MATCHALL "(run: |\n +)ctest [^\n]*" direct "${job}")
+  list(FILTER direct EXCLUDE REGEX "windows_diagnostic_|identifier_naming|[$]' *$|-L '\\^static-analysis")
+  string(REGEX MATCHALL "-DGROUP=" groups "${job}")
+  string(REGEX MATCHALL "-DRETRY=OFF" single "${job}")
+  list(LENGTH groups reported)
+  list(LENGTH single unrepeated)
+  if(start EQUAL -1 OR direct OR reported EQUAL 0 OR NOT reported EQUAL unrepeated)
+    message(FATAL_ERROR "${workflow}.yml ${from}: unreported or repeated tests: ${direct} "
+      "(${reported} reports, ${unrepeated} without retry)")
+  endif()
+endfunction()
+require_reports(render render "")
+require_reports(linux thread-sanitizer build)
+require_reports(linux desktop coverage)
+
 # Package steps publish through this report, and the installed consumer runs
 # write the nested files it reads.
 foreach(workflow IN ITEMS core linux)

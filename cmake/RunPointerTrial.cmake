@@ -22,7 +22,7 @@ if(NOT config STREQUAL "CMAKE_BUILD_TYPE:STRING=Release" OR
 endif()
 
 execute_process(
-  COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${build}"
+  COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${build}"
     --no-tests=error --output-on-failure -R "^pointer_trial_" --output-junit "${report}"
   RESULT_VARIABLE result)
 file(READ "${build}/pointer-trial-start.txt" start)

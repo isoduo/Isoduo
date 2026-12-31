@@ -23,8 +23,8 @@ if(NOT block EQUAL -1)
   message(SEND_ERROR "linux.yml has a multi-command run block")
 endif()
 set(built "        if: \${{ !cancelled() && steps.desktop_build.outcome == 'success' }}\n")
-require(linux "      - name: Check desktop inventories and the allocation failure case\n${built}        run: >-\n          ctest ")
-require(linux "        id: display_independent\n${built}        run: cmake \"-DPRESET=linux-\${{ matrix.compiler }}-release\" -P cmake/ci/TestLinuxDisplayIndependent.cmake\n")
+require(linux "      - name: Check desktop inventories and the allocation failure case\n${built}        run: >-\n          cmake ")
+require(linux "        id: display_independent\n${built}        run: cmake \"-DPRESET=linux-\${{ matrix.compiler }}-release\" \"-DREPORT_DIR=\${{ runner.temp }}/desktop-reports/display-independent\" -P cmake/ci/TestLinuxDisplayIndependent.cmake\n")
 
 # DG03 runs where Debug and Release are already built. It stays advisory, so
 # the required CTest selection must leave it out.
@@ -34,7 +34,7 @@ list(LENGTH enabled count)
 if(NOT count EQUAL 2)
   message(SEND_ERROR "render.yml must enable the diagnostic output trial in Debug and Release")
 endif()
-require(render "-E \"$env:NATIVE_TESTS|^vulkan_no_driver$|^windows_diagnostic_\"\n")
+require(render "\"-DEXCLUDE=$env:NATIVE_TESTS|^vulkan_no_driver$|^windows_diagnostic_\"\n")
 set(diagnostic_presets release debug)
 set(diagnostic_configurations Release Debug)
 # Both captures are registered per configuration, so CTest needs -C.
