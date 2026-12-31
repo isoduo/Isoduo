@@ -22,7 +22,8 @@ capability skip leaves the trial incomplete. Inspect the setup diagnostic
 before classifying a failure as a product regression.
 
 For other desktop tests, run
-`isoduo_linux_session x11 30 command [arguments...]` or substitute `wayland`.
+`build/linux-clang-release/isoduo_linux_session x11 30 command [arguments...]`
+or substitute `wayland`.
 The timeout in seconds includes session startup and command execution.
 Use a short, writable local TMPDIR for Unix sockets. The command gets a
 private home, runtime directory and software graphics. Start any needed
