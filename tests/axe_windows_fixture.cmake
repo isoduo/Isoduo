@@ -53,7 +53,8 @@ foreach(failure IN ITEMS "before=7 after=7 exit=0 host=1"
                          "before=2 after=7 exit=0 host=0 elapsed_ms=123" "before=7 after=2 exit=0 host=0 elapsed_ms=123"
                          "before=2 after=2 exit=0 host=0 elapsed_ms=123"
                          "before=7 after=7 exit=1 host=0" "before=7 after=7 exit=skipped host=0"
-                         "before=7 after=7 exit=cancelled host=0")
+                         "before=7 after=7 exit=cancelled host=0"
+                         "host=window-timeout elapsed_ms=60016" "host=exited code=1 elapsed_ms=123")
   expect("failed material-demo-font-open" ${rows} "material-demo-font-open ${failure}")
 endforeach()
 list(APPEND rows "material-demo-font-open before=7 after=7 exit=0 host=0 elapsed_ms=123")

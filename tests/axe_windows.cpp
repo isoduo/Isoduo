@@ -117,12 +117,20 @@ void scan(const fs::path& host, const fs::path& axe, const fs::path& folder,
         return;
     }
     Search target{app.info.dwProcessId};
-    for (int i = 0; i < 100 && !target.window; ++i) {
+    // The first host on a fresh machine also waits for cold disk and driver caches.
+    constexpr ULONGLONG windowTimeoutMs = 60000;
+    while (!target.window && GetTickCount64() - start < windowTimeoutMs) {
         if (WaitForSingleObject(app.info.hProcess, 100) != WAIT_TIMEOUT) break;
         EnumWindows(findWindow, reinterpret_cast<LPARAM>(&target));
     }
-    if (!owned(target) || WaitForSingleObject(app.info.hProcess, 0) != WAIT_TIMEOUT) {
-        rows << " host=window-missing" << std::endl;
+    DWORD exited = 0;
+    if (app.finish(0, exited)) {
+        rows << " host=exited code=" << exited << " elapsed_ms=" << (GetTickCount64() - start) << std::endl;
+        return;
+    }
+    if (!owned(target)) {
+        rows << " host=" << (target.window ? "window-unusable" : "window-timeout")
+             << " elapsed_ms=" << (GetTickCount64() - start) << std::endl;
         return;
     }
     WaitForInputIdle(app.info.hProcess, 10000);
