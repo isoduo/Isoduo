@@ -50,6 +50,12 @@ endif()
 if(NOT DEFINED RETRY)
   set(RETRY ON)
 endif()
+# VERBOSE keeps the output of passing tests in the log, for steps whose tests
+# report what they exercised. CTest shortens that output in first.xml.
+set(output --output-on-failure)
+if(VERBOSE)
+  set(output --verbose)
+endif()
 
 file(MAKE_DIRECTORY "${REPORT_DIR}")
 set(trace_path "${REPORT_DIR}/testing_trace.pending")
@@ -90,10 +96,20 @@ execute_process(COMMAND ${ctest} ${selection} --show-only=json-v1 OUTPUT_VARIABL
 
 function(inventory_names json out)
   string(JSON count LENGTH "${json}" tests)
+  # Each JSON query parses the whole inventory again, which takes most of a
+  # minute for a full build. Read CTest's own layout, and query it only when
+  # that does not give one plain name for each test.
+  string(REGEX MATCHALL "\n      \"name\" : \"[^\n]*\"" lines "${json}")
+  list(LENGTH lines line_count)
   set(names)
   set(index 0)
   while(index LESS count)
-    string(JSON name GET "${json}" tests ${index} name)
+    if(line_count EQUAL count AND NOT lines MATCHES "\\\\")
+      list(GET lines ${index} name)
+      string(REGEX REPLACE "^\n      \"name\" : \"(.*)\"$" "\\1" name "${name}")
+    else()
+      string(JSON name GET "${json}" tests ${index} name)
+    endif()
     # A job which builds some targets lists placeholders for the others' cases,
     # and a program discovered twice gets the same placeholder twice.
     if(name IN_LIST names AND NOT name MATCHES "_NOT_BUILT$")
@@ -196,7 +212,7 @@ if(testing_trace IN_LIST names AND revision AND "$ENV{GITHUB_RUN_ID}" MATCHES "^
   list(PREPEND first_ctest "${CMAKE_COMMAND}" -E env
     "ISODUO_TEST_TRACE_PATH=${trace_path}" "ISODUO_TEST_TRACE_TOKEN=${trace_identity}")
 endif()
-execute_process(COMMAND ${first_ctest} ${selection} --output-on-failure
+execute_process(COMMAND ${first_ctest} ${selection} ${output}
   --output-junit "${REPORT_DIR}/first.xml" RESULT_VARIABLE first_result)
 set(trace "")
 set(trace_completeness "")

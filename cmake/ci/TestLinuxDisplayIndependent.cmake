@@ -66,7 +66,7 @@ endforeach()
 # failure here, and nothing runs a second time.
 set(junit "${REPORT_DIR}/first.xml")
 execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${BUILD_DIR}" "-DREPORT_DIR=${REPORT_DIR}"
-  "-DCONFIGURATION=${PRESET}" -DGROUP=display-independent "-DTESTS=${tests}" -DTIMEOUT=60 -DRETRY=OFF
+  "-DCONFIGURATION=${PRESET}" -DGROUP=display-independent "-DTESTS=${tests}" -DTIMEOUT=60 -DRETRY=OFF -DVERBOSE=ON
   -P "${CMAKE_CURRENT_LIST_DIR}/RunCTestReport.cmake" RESULT_VARIABLE result)
 file(REMOVE_RECURSE "${profile}")
 

@@ -321,7 +321,7 @@ jobs:
           cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" "-DCONFIGURATION=linux-${{ matrix.compiler }}-release" -DGROUP=x11-events
           "-DREPORT_DIR=${{ runner.temp }}/desktop-reports/x11-events"
           "-DTESTS=^linux_x11_events$"
-          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
+          -DRETRY=OFF -DALLOW_SKIP=ON -DVERBOSE=ON -P cmake/ci/RunCTestReport.cmake
       - name: Run the Wayland window listener tests
         id: window
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
@@ -329,7 +329,7 @@ jobs:
           cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" "-DCONFIGURATION=linux-${{ matrix.compiler }}-release" -DGROUP=wayland-window
           "-DREPORT_DIR=${{ runner.temp }}/desktop-reports/wayland-window"
           "-DTESTS=^wayland_window[.]"
-          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
+          -DRETRY=OFF -DALLOW_SKIP=ON -DVERBOSE=ON -P cmake/ci/RunCTestReport.cmake
       - name: Run the X11 clipboard event tests
         id: x_clipboard
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
@@ -337,7 +337,7 @@ jobs:
           cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" "-DCONFIGURATION=linux-${{ matrix.compiler }}-release" -DGROUP=x11-clipboard
           "-DREPORT_DIR=${{ runner.temp }}/desktop-reports/x11-clipboard"
           "-DTESTS=^linux_x11_clipboard_events$"
-          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
+          -DRETRY=OFF -DALLOW_SKIP=ON -DVERBOSE=ON -P cmake/ci/RunCTestReport.cmake
       - name: Run the Wayland clipboard event tests
         id: wl_clipboard
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
@@ -345,7 +345,7 @@ jobs:
           cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" "-DCONFIGURATION=linux-${{ matrix.compiler }}-release" -DGROUP=wayland-clipboard
           "-DREPORT_DIR=${{ runner.temp }}/desktop-reports/wayland-clipboard"
           "-DTESTS=^wayland_clipboard_events[.]"
-          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
+          -DRETRY=OFF -DALLOW_SKIP=ON -DVERBOSE=ON -P cmake/ci/RunCTestReport.cmake
       - name: Run the clipboard repaint tests
         id: repaint
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}
@@ -353,7 +353,7 @@ jobs:
           cmake "-DBUILD_DIR=build/linux-${{ matrix.compiler }}-release" "-DCONFIGURATION=linux-${{ matrix.compiler }}-release" -DGROUP=clipboard-repaint
           "-DREPORT_DIR=${{ runner.temp }}/desktop-reports/clipboard-repaint"
           "-DTESTS=_clipboard_repaint$"
-          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
+          -DRETRY=OFF -DALLOW_SKIP=ON -DVERBOSE=ON -P cmake/ci/RunCTestReport.cmake
       - name: Run the native renderer fault sweep
         id: sweep
         if: ${{ !cancelled() && steps.desktop_build.outcome == 'success' }}

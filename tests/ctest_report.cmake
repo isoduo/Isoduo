@@ -328,6 +328,22 @@ if(result EQUAL 0 OR NOT summary MATCHES "`slow` / fail" OR NOT summary MATCHES 
   message(FATAL_ERROR "Expected the report to apply its time limit: ${summary}")
 endif()
 
+# Some steps keep the output of passing tests in the log.
+file(WRITE "${package}/spoken/CTestTestfile.cmake"
+  "add_test(spoken \"${CMAKE_COMMAND}\" -E echo exercised-path)\n"
+  "add_test([=[odd \\ name]=] \"${CMAKE_COMMAND}\" -E true)\n")
+foreach(verbose IN ITEMS ON OFF)
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${package}/spoken"
+    "-DREPORT_DIR=${package}/spoken/results" -DVERBOSE=${verbose} -DRETRY=OFF
+    -P "${CMAKE_CURRENT_LIST_DIR}/../cmake/ci/RunCTestReport.cmake"
+    OUTPUT_VARIABLE log COMMAND_ERROR_IS_FATAL ANY)
+  # CTest prints the command too, so match the line the test itself wrote.
+  string(REGEX MATCH "\n1: exercised-path" shown "${log}")
+  if((verbose AND NOT shown) OR (NOT verbose AND shown))
+    message(FATAL_ERROR "Unexpected output of a passing test with VERBOSE=${verbose}: ${log}")
+  endif()
+endforeach()
+
 # A desktop step must publish a case report and never repeat a window test.
 # Advisory DG03 writes its own JUnit file, and static analysis opens no window.
 function(require_reports workflow from to)
@@ -339,7 +355,7 @@ function(require_reports workflow from to)
     string(SUBSTRING "${job}" 0 ${end} job)
   endif()
   string(REGEX MATCHALL "(run: |\n +)ctest [^\n]*" direct "${job}")
-  list(FILTER direct EXCLUDE REGEX "windows_diagnostic_|identifier_naming|[$]' *$|-L '\\^static-analysis")
+  list(FILTER direct EXCLUDE REGEX "windows_diagnostic_|identifier_naming|-L '\\^static-analysis")
   string(REGEX MATCHALL "-DGROUP=" groups "${job}")
   string(REGEX MATCHALL "-DRETRY=OFF" single "${job}")
   list(LENGTH groups reported)

@@ -4,6 +4,8 @@ cmake_minimum_required(VERSION 3.25)
 # desktop, so CTest must never overlap two of them. This reads what CTest will
 # run, including discovered cases. It classifies by the programs a test starts,
 # not by the name pattern which sets RUN_SERIAL in CMakeLists.txt.
+# It reads the test command only, so a script which finds its own window program
+# is not recognized. Pass such a program to the script as an argument.
 
 # Programs which open no window on the desktop. A new program belongs here only
 # if every test starting it is windowless; otherwise set RUN_SERIAL on its tests.
@@ -20,6 +22,7 @@ set(windowless_programs
   public_core_contract_tests removals_tests richtext_tests sem01_tests
   serialized_contract_tests settings_demo_tests settings_persistence_tests
   snapshots_tests subscription_termination_tests testing_replay_tests tests
+  testing_pointer_tests testing_trace_tests
   text_field_adaptation_tests text_flow_tests text_tests tick_wait_tests
   vertical_tests vertical_text_tests word_select_tests
   # Tools and measurements.
