@@ -3711,13 +3711,14 @@ void arrangeClassifiesCustomMeasurement() {
 }
 }
 
-// Whichever allocation of a connection fails, the subscription it made is canceled, at the latest with the UI.
-void failedConnectionStillCancelsItsSubscription() {
+// Whichever allocation of a connection fails, the subscription it made is canceled, at the latest with the UI. A source
+// may also have nothing to cancel.
+void failedConnectionStillCancelsItsSubscription(bool cancelable) {
     for (const bool display : {false, true}) {
         [[maybe_unused]] bool afterSubscribing = false;
         for (int allowed = 0;; ++allowed) {
             int subscribed = 0, canceled = 0;
-            const std::function<void()> cancel = [&] { ++canceled; };
+            const std::function<void()> cancel = cancelable ? std::function<void()>([&] { ++canceled; }) : nullptr;
             const auto subscribe = [&](std::function<void()>) { ++subscribed; return cancel; };
             auto ui = test::createUi();
             const auto label = test::requireValue(ui->addLabel({.id = "label"}));
@@ -3731,7 +3732,7 @@ void failedConnectionStillCancelsItsSubscription() {
             const bool rejected = rejectedAllocations > 0;
             if (rejected && !result && subscribed == 1) afterSubscribing = true;
             ui.reset();
-            check(subscribed == canceled, "Every subscription is canceled once");
+            check(canceled == (cancelable ? subscribed : 0), "Every subscription is canceled once");
             if (!rejected) {
                 check(bool(result) && subscribed == 1, "The connection succeeds without a failure");
                 break;
@@ -4175,7 +4176,8 @@ TEST(public_api_failure_allocation, Rich_write_preparation_is_internal) {
 
 TEST(public_api_failure_allocation, Checkbox_internal_failure_names_the_operation) {
     checkboxInternalFailureNamesTheOperation();
-    failedConnectionStillCancelsItsSubscription();
+    failedConnectionStillCancelsItsSubscription(true);
+    failedConnectionStillCancelsItsSubscription(false);
 }
 
 TEST(public_api_failure_allocation, Tabs_internal_failure_names_the_operation) {
