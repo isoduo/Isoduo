@@ -16,7 +16,7 @@ function(write_demo_interaction_evidence)
   endif()
 
   foreach(appearance IN ITEMS web material)
-    foreach(route IN ITEMS alt_f4 title_bar system_close field_pointer field_keyboard row_pointer row_keyboard)
+    foreach(route IN ITEMS alt_f4 title_bar system_close taskbar_close field_pointer field_keyboard row_pointer row_keyboard)
       list(APPEND expected "demo_trial_${route}_${appearance}")
     endforeach()
   endforeach()
@@ -30,9 +30,9 @@ function(write_demo_interaction_evidence)
     demo_trial_attribute("${suite}" failures failures)
     demo_trial_attribute("${suite}" disabled disabled)
     demo_trial_attribute("${suite}" skipped skipped)
-    if(NOT suite_count STREQUAL "14" OR NOT failures STREQUAL "0"
+    if(NOT suite_count STREQUAL "16" OR NOT failures STREQUAL "0"
        OR NOT disabled STREQUAL "0" OR NOT skipped STREQUAL "0")
-      list(APPEND errors "CTest suite did not report exactly 14 successful cases")
+      list(APPEND errors "CTest suite did not report exactly 16 successful cases")
     endif()
 
     # Scan only structural tags. Test output can contain arbitrary list delimiters.
