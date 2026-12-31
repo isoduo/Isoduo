@@ -25,7 +25,8 @@ function(write_program out name suite)
   endif()
   set(${out} "${program}" PARENT_SCOPE)
 endfunction()
-write_program(example_program example example first second third)
+write_program(example_program example example first second)
+write_program(extended_program extended example first second third)
 write_program(other_program other other first second)
 
 # Every further argument registers one case as program:case.
@@ -55,7 +56,11 @@ set(complete example:example.first example:example.second other:other.first othe
 check_inventory("" ${complete})
 check_inventory("Missing: example.second\\." example:example.first other:other.first other:other.second)
 check_inventory("Duplicate discovered case: example.first\\." ${complete} example:example.first)
-check_inventory("Unexpected: example.third\\." ${complete} example:example.third)
+check_inventory("Unexpected: example.third\\."
+  extended:example.first extended:example.second extended:example.third other:other.first other:other.second)
+# A compiled case that neither CTest nor the inventory knows.
+check_inventory("Missing: \\. Unexpected: \\. .*Not run by any test: example.third\\."
+  extended:example.first extended:example.second other:other.first other:other.second)
 check_inventory("A test program was not built" ${complete} example:example_NOT_BUILT)
 # One program carries the other's list: its own cases go missing and the other's appear twice.
 check_inventory("Missing: example.first;example.second\\..*Duplicate discovered case: other.first;other.second\\..*Not held by its program: other.first;other.second\\."

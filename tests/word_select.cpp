@@ -855,5 +855,10 @@ int main(int argc, char** argv) {
         filter += onlyIcu ? "word_select.*:word_select_icu_unavailable.*" : "word_select.*:word_select_icu.*";
         GTEST_FLAG_SET(filter, filter);
     }
+#ifdef __linux__
+    // The unavailable case needs the stub library its CTest entry puts in the path: a plain run leaves it out.
+    else if (GTEST_FLAG_GET(filter) == "*" && !GTEST_FLAG_GET(list_tests))
+        GTEST_FLAG_SET(filter, "*-word_select_icu_unavailable.*");
+#endif
     return RUN_ALL_TESTS();
 }

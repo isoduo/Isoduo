@@ -807,3 +807,9 @@ TEST(appearance_adaptation, compactDensityMayMoveTheCheckboxPartsAndKeepsFocusAn
 TEST(appearance_adaptation, compactDensityMayNotDropTheCheckboxLabel) {
     compactDensityMayNotDropTheCheckboxLabel();
 }
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--print") == 0) { printTrace(); return 0; }
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -2361,8 +2361,12 @@ void clipboardContention(const Appearance& appearance, Report& report, bool tria
     ui.select(f.ids.name, 0, 5);
 
     auto heldDuring = [&](const std::function<void()>& action) {
-        HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!ready) return false;
+        HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr), starting = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!ready || !starting) {
+            if (ready) CloseHandle(ready);
+            if (starting) CloseHandle(starting);
+            return false;
+        }
         std::atomic<bool> acquired = false;
         std::thread holder([&] {
             for (int i = 0; i < 200; ++i) {
@@ -2371,16 +2375,19 @@ void clipboardContention(const Appearance& appearance, Report& report, bool tria
             }
             SetEvent(ready);
             if (acquired) {
+                // The 60 ms count from the start of the action, so a delay before it cannot outlast the hold.
+                WaitForSingleObject(starting, 3000);
                 Sleep(60);
-                if (trial) acquired = false;  // Reject a trial chord started after the hold expired.
                 CloseClipboard();
             }
         });
         bool signaled = WaitForSingleObject(ready, 3000) == WAIT_OBJECT_0;
         const bool held = signaled && acquired;
+        SetEvent(starting);
         if (held) action();
         holder.join();
         CloseHandle(ready);
+        CloseHandle(starting);
         return held;
     };
     bool heldCopy = heldDuring([&] { f.chord('C'); });

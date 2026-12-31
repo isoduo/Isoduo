@@ -124,11 +124,11 @@ private:
 
     void send(INPUT* inputs, UINT count, const std::function<bool()>& reached) {
         guard();
-        if (SendInput(count, inputs, sizeof(INPUT)) != count)
-            throw InputUnavailable("Native input was refused");
-        if (count == 1 && inputs[0].type == INPUT_MOUSE) {
-            leftButtonDown_ = inputs[0].mi.dwFlags == MOUSEEVENTF_LEFTDOWN;
-        }
+        const UINT sent = SendInput(count, inputs, sizeof(INPUT));
+        // Part of a press and release may have been taken: the last event that was tells what is still held.
+        if (sent > 0 && inputs[sent - 1].type == INPUT_MOUSE)
+            leftButtonDown_ = inputs[sent - 1].mi.dwFlags == MOUSEEVENTF_LEFTDOWN;
+        if (sent != count) throw InputUnavailable("Native input was refused");
         settle(reached);
     }
 

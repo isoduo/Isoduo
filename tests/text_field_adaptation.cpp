@@ -519,3 +519,9 @@ TEST(text_field_adaptation, compactDensityMayMovePartsAndKeepsFocusSelectionAndC
 TEST(text_field_adaptation, compactDensityMayNotDropARole) {
     compactDensityMayNotDropARole();
 }
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--print") == 0) { printTrace(); return 0; }
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}

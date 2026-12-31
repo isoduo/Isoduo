@@ -59,10 +59,6 @@ TEST(LinuxDesktopStartup, bothDisplayVariables) {
 }
 
 int main(int argc, char** argv) {
-    if (test::listsCasesOnly(argc, argv)) {
-        testing::InitGoogleTest(&argc, argv);
-        return RUN_ALL_TESTS();
-    }
     // The other desktop is live in a private session. A fallback would now
     // succeed, unlike the fixture in which both displays are unavailable.
     if (argc == 2 && std::string_view(argv[1]) == "--opposite") {
@@ -78,7 +74,7 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    testing::InitGoogleTest(&argc, argv);  // takes its own options out of the arguments
     if (argc != 1) return 2;
-    testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
