@@ -1977,13 +1977,13 @@ void confirmationRegistrationRefusesEachPrecondition() {
              check(bool(f.bad.connectImmediate([](const auto&) { return Result{}; })), "Connect a standalone write");
              return f.owner->connectConfirmation(f.apply, {f.good, f.bad}, f.submit());
          }},
-        {"field being written", members, [](RegistrationFixture& f) {
+        {"field pending removal", members, [](RegistrationFixture& f) {
              std::optional<Result> answer;
-             check(bool(f.bad.connectImmediate([&](const auto&) {
+             check(bool(f.spare.bind([&] {
+                 check(bool(f.bad.remove()), "Removal is accepted inside the action");
                  answer = f.owner->connectConfirmation(f.apply, {f.good, f.bad}, f.submit());
                  return Result{};
-             })), "Connect the writer that registers");
-             check(bool(f.bad.setValue(u"pending")) && answer, "Register while the write runs");
+             })) && bool(f.spare.invoke()) && answer, "Register while the removal is pending");
              return *answer;
          }},
         {"unconnected field", members, [](RegistrationFixture& f) {
