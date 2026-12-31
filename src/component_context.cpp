@@ -487,7 +487,14 @@ Result ComponentWrite::replaceSubscription(const std::function<std::function<voi
         return canceled ? missingComponent() : canceled;
     }
     std::function<void()> previous;
-    if (auto result = publish(subscription.front(), previous); !result) {
+    Result result;
+    try {
+        result = publish(subscription.front(), previous);
+    } catch (...) {  // failed before it took the subscription, which then ends with the UI
+        ui_.deferredDisconnects_.splice(ui_.deferredDisconnects_.end(), subscription);
+        throw;
+    }
+    if (!result) {
         auto canceled = unsubscribe(std::move(subscription.front()), "replaceSource: unsubscribe");
         return canceled ? result : canceled;
     }

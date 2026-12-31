@@ -3711,6 +3711,38 @@ void arrangeClassifiesCustomMeasurement() {
 }
 }
 
+// Whichever allocation of a connection fails, the subscription it made is canceled, at the latest with the UI.
+void failedConnectionStillCancelsItsSubscription() {
+    for (const bool display : {false, true}) {
+        [[maybe_unused]] bool afterSubscribing = false;
+        for (int allowed = 0;; ++allowed) {
+            int subscribed = 0, canceled = 0;
+            const std::function<void()> cancel = [&] { ++canceled; };
+            const auto subscribe = [&](std::function<void()>) { ++subscribed; return cancel; };
+            auto ui = test::createUi();
+            const auto label = test::requireValue(ui->addLabel({.id = "label"}));
+            const auto checkbox = test::requireValue(ui->addCheckbox({.id = "field"}));
+            Source<std::u16string> text{[] { return std::u16string(u"Ready"); }, subscribe};
+            Source<bool> choice{[] { return true; }, subscribe};
+            const auto result = [&] {
+                RejectAllocations reject(allowed, true);
+                return display ? label.connectSource(std::move(text)) : checkbox.connectSource(std::move(choice));
+            }();
+            const bool rejected = rejectedAllocations > 0;
+            if (rejected && !result && subscribed == 1) afterSubscribing = true;
+            ui.reset();
+            check(subscribed == canceled, "Every subscription is canceled once");
+            if (!rejected) {
+                check(bool(result) && subscribed == 1, "The connection succeeds without a failure");
+                break;
+            }
+        }
+#ifdef __GLIBCXX__  // other libraries may publish the subscription without allocating
+        check(afterSubscribing, "An allocation fails after the source was subscribed");
+#endif
+    }
+}
+
 void synchronousSourceStopEndsFieldAction(bool replacingSource) {
     std::function<void()> changed;
     int oldDisconnects = 0;
@@ -4143,6 +4175,7 @@ TEST(public_api_failure_allocation, Rich_write_preparation_is_internal) {
 
 TEST(public_api_failure_allocation, Checkbox_internal_failure_names_the_operation) {
     checkboxInternalFailureNamesTheOperation();
+    failedConnectionStillCancelsItsSubscription();
 }
 
 TEST(public_api_failure_allocation, Tabs_internal_failure_names_the_operation) {
