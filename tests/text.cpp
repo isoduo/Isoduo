@@ -62,8 +62,8 @@ bool equalFacesHaveAFixedOrder() {
     using isoduo::detail::FontFile;
     const std::filesystem::path fonts = L"C:\\Windows\\Fonts";
     const std::vector<FontFile> expected = {
-        {L"C:\\WINDOWS\\FONTS\\MONO.TTC", 0}, {L"C:\\Windows\\Fonts\\mono.ttc", 1}, {L"C:\\Windows\\Fonts\\other.ttf", 0},
-        {L"C:\\Program Files\\App\\mono.ttf", 0}, {L"C:\\Windows\\Fonts\\Extra\\mono.ttf", 0}};
+        {L"C:\\WINDOWS\\FONTS\\MONO.TTC", 0, {}}, {L"C:\\Windows\\Fonts\\mono.ttc", 1, {}}, {L"C:\\Windows\\Fonts\\other.ttf", 0, {}},
+        {L"C:\\Program Files\\App\\mono.ttf", 0, {}}, {L"C:\\Windows\\Fonts\\Extra\\mono.ttf", 0, {}}};
     for (std::size_t a = 0; a < expected.size(); ++a)
         for (std::size_t b = 0; b < expected.size(); ++b)
             if (isoduo::detail::fontFilePrecedes(expected[a], expected[b], fonts) != (a < b)) return false;
