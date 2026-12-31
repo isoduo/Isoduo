@@ -59,6 +59,12 @@ Result admitCreation(UiState& state, const Component& component, std::string_vie
 // The type a creation's id is in use by while the creation is in progress: the component type's name, or "custom".
 std::string_view creationTypeName(ComponentKind kind);
 // UI-thread-owned components addressed by logical IDs, never visual part paths.
+// Runs `run` when the scope ends, however it ends. It runs in a destructor, so it must not throw.
+template <class Run> struct ScopeExit {
+    Run run;
+    ~ScopeExit() { run(); }
+};
+
 class UiState {
     friend class isoduo::TestingSession;
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
@@ -210,14 +216,14 @@ public:
     // component as it is now; a component that is gone answers as a removed one does.
     template <class Validate>
     Result validateStep(const ComponentIdentity& identity, Validate& validate, const UsageError& usage) {
-        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        if (auto access = componentAdmission(identity); !access) return access;
         // Foundation steps can enter a scoped capability. Legacy component steps take the read context.
         if constexpr (std::is_invocable_v<Validate&, UiState&, const UsageError&>) return validate(*this, usage);
         else return validate(ComponentRead(*this, *find(identity.id_)), usage);
     }
     template <class Apply>
     Result applyStep(const ComponentIdentity& identity, Apply& apply) {
-        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        if (auto access = componentAdmission(identity); !access) return access;
         if constexpr (std::is_invocable_v<Apply&, UiState&>) return apply(*this);
         else {
             ComponentWrite write(*this, *find(identity.id_));
@@ -594,7 +600,7 @@ public:
     static Result writingSupport(const Component& component);
     // Owner replaces a field's content: composition, history and display offset start over.
     void modal(bool active) { modal_ = active; if (active) { closePopup(); closeMenu(); } hoverClear(); refreshTooltips(); }
-    void replaceRich(const ComponentIdentity& identity, RichText value);  // owner refresh of a text field: text and a rich field's spans
+    Result replaceRich(const ComponentIdentity& identity, RichText value);  // owner refresh of a text field: text and a rich field's spans
     // Rich text (Component::rich fields; others answer notSupported). These edits are for no typed handle (the semantic
     // layer, Ctrl+B/I/U and any menu) and run the typed handle's declarations (components/text_field.cpp).
     Result setRichValue(std::string_view id, RichText value);
@@ -678,14 +684,14 @@ private:
     template <class Read>
     Result withComponentRead(const ComponentIdentity& identity, std::string_view site, Read&& read) {
         static_assert(std::is_same_v<std::invoke_result_t<Read&, const Component&>, Result>);
-        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        if (auto access = componentAdmission(identity); !access) return access;
         const auto borrow = borrowComponent(site);
         return read(std::as_const(*find(identity.id_)));
     }
     template <class Write>
     Result withComponentWrite(const ComponentIdentity& identity, std::string_view site, Write&& write) {
         static_assert(std::is_same_v<std::invoke_result_t<Write&, ComponentStore::Record&>, Result>);
-        if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+        if (auto access = componentAdmission(identity); !access) return access;
         const auto borrow = borrowComponent(site);
         return write(*components_.find(identity.id_));
     }
@@ -726,6 +732,7 @@ public:
     std::optional<MenuView> menuView();
     ScrollState* menuScroll() { return menu_ ? &menu_->scroll : nullptr; }
     std::uint64_t menuRevision() const { return menuRevision_; }
+    std::uint64_t dialogRevision() const { return dialogRevision_; }
     // The open dialog's content scroll, which the framework owns; null while no dialog is open.
     ScrollState* dialogScroll() {
         auto it = dialogs_.find(activeDialog_);
@@ -850,6 +857,7 @@ private:
     };
     std::map<Id, DialogState, std::less<>> dialogs_;
     Id activeDialog_;
+    std::uint64_t dialogRevision_ = 0;  // distinguishes each opening across application calls
     bool dialogTransitioning_ = false;
     bool dialogMember(std::string_view id) const;
     // What textFlowOperation asks and does, by property: alignment, justification, line and paragraph spacing.
@@ -898,6 +906,9 @@ private:
     ConfirmationGroups confirmationGroups_;
     bool removalPending(std::string_view id) const { return operations_.pending(id); }
     Result componentAdmission(std::string_view id, const std::weak_ptr<void>* lifetime = nullptr) const;
+    Result componentAdmission(const ComponentIdentity& identity) const {
+        return componentAdmission(identity.id_, &identity.lifetime_);
+    }
     std::map<std::size_t, std::shared_ptr<std::function<void(const SemanticEvent&)>>> semanticSubscribers_;
     std::size_t nextSemanticSubscriber_ = 0;
     std::vector<SemanticEvent> semanticPending_;
@@ -994,7 +1005,7 @@ private:
     Result editKey(KeyPress key);  // the keys a text field takes
     // Multi-line cursor movement over the lines the last arrange settled. A host that can lay out
     // again on demand registers onRelayout so keys typed faster than frames never see stale lines.
-    Result beginHostText(OperationScope& operation);
+    Result beginHostInput(OperationScope& operation);
     Result moveCursor(const Id& id, const std::function<bool(TextFieldState&, const TextFieldView&)>& move);
     // Bumped by every property that changes how text lines up (alignment, justification, spacing, the
     // justify-as-left setting): the lines cursor keys use are stale until an arrange sees the new value.

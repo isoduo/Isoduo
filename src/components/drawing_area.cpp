@@ -51,20 +51,11 @@ template <> struct TypeModule<DrawingAreaHandle> {
     }
     template<class Local>
     static Result inspect(const ComponentRead& c, std::string_view site, Local&& local) {
-        return c.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool) -> Result {
-            const auto* area = instance.state<State>();
-            if (!area) throw std::logic_error("Component has no drawing area state");
-            return local(*area);
-        });
+        return inspectState<State>(c, site, "Component has no drawing area state", local);
     }
     template<class Local>
     static Result update(ComponentWrite& c, std::string_view site, Local&& local) {
-        return c.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
-            auto* area = instance.state<State>();
-            if (!area) throw std::logic_error("Component has no drawing area state");
-            local(*area);
-            return {};
-        });
+        return updateState<State>(c, site, "Component has no drawing area state", local);
     }
     static auto onDraw(State::Draw& draw) {
         return configured("DrawingAreaHandle::onDraw", false, [&draw](ComponentWrite& c) -> Result {

@@ -113,12 +113,10 @@ template <class Handle> struct FieldKind;
 template <class Handle> using ConnectionOf = typename FieldKind<Handle>::Connection;
 // The connection of a component known to be a field of this kind; a missing one is an internal framework error.
 template <class Handle> const ConnectionOf<Handle>& fieldAt(const ComponentRead::Instance& c) {
-    if (const auto* state = c.state<FieldInstance<ConnectionOf<Handle>>>()) return state->connection;
-    throw std::logic_error("Component has no field state");
+    return c.require<FieldInstance<ConnectionOf<Handle>>>().connection;
 }
 template <class Handle> ConnectionOf<Handle>& fieldAt(ComponentWrite::Instance& c) {
-    if (auto* state = c.state<FieldInstance<ConnectionOf<Handle>>>()) return state->connection;
-    throw std::logic_error("Component has no field state");
+    return c.require<FieldInstance<ConnectionOf<Handle>>>().connection;
 }
 
 // ---- The declarations behind the engine's operations; `name` is the public function's. Each takes the layers: a check step

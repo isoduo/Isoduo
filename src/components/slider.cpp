@@ -74,7 +74,7 @@ template <> struct TypeModule<SliderHandle> {
                 int snapped = 0;
                 bool same = false;
                 if (auto access = c.inspectInstance("SliderHandle::setValue", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                        const auto& slider = instance.state<State>()->connection;
+                        const auto& slider = instance.require<State>().connection;
                         snapped = snapSlider(slider.policy.range, value);
                         same = slider.value == snapped;
                         return {};
@@ -128,7 +128,7 @@ template <> struct TypeModule<SliderHandle> {
     static void slide(ComponentWrite& c, double from) {
         double to = 0;
         if (c.updateInstance("slider animation", [&](ComponentWrite::Instance& instance) -> Result {
-                auto& state = *instance.state<State>();
+                auto& state = instance.require<State>();
                 const auto& slider = state.connection;
                 to = sliderShare(slider.policy.range, slider.value);
                 state.heading = slider.value;
@@ -166,7 +166,7 @@ template <> struct TypeModule<SliderHandle> {
         int before = 0;
         std::shared_ptr<const void> installation;
         if (auto access = c.inspectInstance("slider drag", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                const auto& slider = instance.state<State>()->connection;
+                const auto& slider = instance.require<State>().connection;
                 range = slider.policy.range;
                 before = slider.value;
                 installation = slider.source.installation();
@@ -289,7 +289,7 @@ public:
             int before = 0;
             std::shared_ptr<const void> installation;
             if (auto access = c.inspectInstance("slider keyboard edit", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                    const auto& slider = instance.state<Module::State>()->connection;
+                    const auto& slider = instance.require<Module::State>().connection;
                     range = slider.policy.range;
                     before = slider.value;
                     installation = slider.source.installation();
@@ -331,7 +331,7 @@ Query<SliderHandle> Ui::addSlider(ComponentConfig config, SliderRange range) {
     return detail::add<SliderHandle>(state_.get(), ComponentKind::slider, std::move(config), "Ui::addSlider",
         [range](detail::ComponentWrite& c) {
             const auto installed = c.updateInstance("Ui::addSlider", [range](detail::ComponentWrite::Instance& instance) -> Result {
-                auto& slider = instance.state<SliderModule::State>()->connection;
+                auto& slider = instance.require<SliderModule::State>().connection;
                 slider.policy.range = range;
                 slider.value = slider.sourceValue = slider.origin = range.minimum;
                 return {};

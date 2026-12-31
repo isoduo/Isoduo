@@ -43,7 +43,7 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
         ReadConnection<RichText>::Reader read;
         auto site = FieldPolicy<Handle>::readSite;
         if (!component.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool) -> Result {
-                const auto& text = *TextFieldState::from(instance);
+                const auto& text = TextFieldState::at(instance);
                 read = text.source.hold();
                 if (text.isRich()) site = FieldPolicy<Handle>::richReadSite;
                 return {};
@@ -53,7 +53,7 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
 
         bool repaint = connecting;
         if (component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
-                auto& text = *TextFieldState::from(instance);
+                auto& text = TextFieldState::at(instance);
                 if (!read.matches(text.source) || !text.admits(component, *latest)) return {};
                 const bool follow = (!text.connected || text.sourceMatches()) && !text.submitting && !text.composing();
                 text.receive(std::move(*latest));
@@ -70,14 +70,14 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
         constexpr auto site = FieldPolicy<Handle>::readSite;
         typename ReadConnection<Read>::Reader reader;
         if (!component.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool) -> Result {
-                reader = instance.state<Instance>()->connection.source.hold();
+                reader = instance.require<Instance>().connection.source.hold();
                 return {};
             })) return;
         auto [latest, current] = reader.read(component, site);
         if (!latest || !current) return;
 
         if (component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
-                auto& field = instance.state<Instance>()->connection;
+                auto& field = instance.require<Instance>().connection;
                 if constexpr (requires { field.policy.refusal(*latest); }) {
                     const auto refusal = field.policy.refusal(*latest);
                     if (!refusal.empty()) {
@@ -121,7 +121,7 @@ void FieldConnection<Value, Handle, Write>::follow(ComponentWrite& component) {
         auto& field = static_cast<TextFieldState&>(*this);
         if (field.composing()) return;  // text being composed is a draft too
         field.rememberSource();
-        component.replaceRich(field.latestValue());
+        (void)component.replaceRich(field.latestValue());  // a removed field has nothing to follow
     } else {
         this->value = shownFor(this->sourceValue);
         this->origin = this->sourceValue;
@@ -207,7 +207,7 @@ Result FieldConnection<Value, Handle, Write>::connect(ComponentWrite& component,
             })) refreshListSource(component);
     } else if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
         if (component.updateInstance(FieldPolicy<Handle>::sourceConnection, [](ComponentWrite::Instance& instance) -> Result {
-                TextFieldState::from(instance)->connected = false;
+                TextFieldState::at(instance).connected = false;
                 return {};
             })) sourceChanged(component, true);
     } else {
@@ -232,17 +232,12 @@ Result FieldConnection<Value, Handle, Write>::writeThrough(ComponentWrite& compo
             return {};
         }); !access) return access;
 
-    struct Finish {
-        UiState& ui;
-        ComponentWrite& component;
-        std::string_view where;
-        ~Finish() {
-            // This is execution cleanup. A pending or stopped original may still carry the flag.
-            ui.cleanUpInstance(component, where, [](ComponentWrite::Instance& instance) {
-                if (auto* state = instance.state<ListInstance>()) state->connection.submitting = false;
-            });
-        }
-    } finish{ui, component, where};
+    const ScopeExit finish{[&] {
+        // This is execution cleanup. A pending or stopped original may still carry the flag.
+        ui.cleanUpInstance(component, where, [](ComponentWrite::Instance& instance) {
+            if (auto* state = instance.state<ListInstance>()) state->connection.submitting = false;
+        });
+    }};
     auto result = ui.callApplication(Stop{where}, std::array<bool*, 0>{}, retainApplication(writer, change));
     if (!result) return {Status::failed, u"Modification failed"};
     if (ui.stopped()) return {Status::failed, {}};
@@ -258,7 +253,7 @@ Result FieldConnection<Value, Handle, Write>::edit(ComponentWrite& component, Va
         constexpr auto site = "writeImmediately";
         std::optional<Change<Handle>> change;
         if (auto access = component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
-                auto& field = instance.state<Instance>()->connection;
+                auto& field = instance.require<Instance>().connection;
                 if (field.value == field.sourceValue && !field.submitting) field.origin = field.sourceValue;
                 field.value = std::move(next);
                 change = Change<Handle>{component.handle<Handle>(), field.value, field.origin};
@@ -310,7 +305,7 @@ Result FieldConnection<Value, Handle, Write>::submit(ComponentWrite& component, 
     std::shared_ptr<Write> writer;
     std::shared_ptr<const void> installation;
     if (auto access = component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
-            auto& field = instance.state<Instance>()->connection;
+            auto& field = instance.require<Instance>().connection;
             if (field.submitting) return {};
             writer = (command ? field.confirmed : field.immediate).hold();
             if (!writer) return {};
@@ -322,16 +317,11 @@ Result FieldConnection<Value, Handle, Write>::submit(ComponentWrite& component, 
     if (!writer) return ui.notify();
 
     const auto result = [&] {
-        struct Finish {
-            UiState& ui;
-            ComponentWrite& component;
-            std::string_view site;
-            ~Finish() {
-                ui.cleanUpInstance(component, site, [](ComponentWrite::Instance& instance) {
-                    instance.state<Instance>()->connection.submitting = false;
-                });
-            }
-        } finish{ui, component, site};
+        const ScopeExit finish{[&] {
+            ui.cleanUpInstance(component, site, [](ComponentWrite::Instance& instance) {
+                if (auto* state = instance.state<Instance>()) state->connection.submitting = false;
+            });
+        }};
         return ui.callApplication(Stop{site}, std::array{command ? &ui.invoking_ : nullptr},
                                   retainApplication(writer, *change));
     }();
@@ -340,7 +330,7 @@ Result FieldConnection<Value, Handle, Write>::submit(ComponentWrite& component, 
 
     bool current = false;
     component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
-        auto& field = instance.state<Instance>()->connection;
+        auto& field = instance.require<Instance>().connection;
         current = field.source.installation() == installation;
         if (current && *result) field.origin = change->value;
         return {};
@@ -376,7 +366,7 @@ Result FieldConnection<Value, Handle, Write>::useLatest(ComponentWrite& componen
         bool wasSubmitting = false;
         constexpr auto site = "TextFieldHandle::useLatest";
         if (auto access = component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
-                auto& field = *TextFieldState::from(instance);
+                auto& field = TextFieldState::at(instance);
                 latest = field.latestValue();
                 rich = field.isRich();
                 installation = field.source.installation();
@@ -385,16 +375,11 @@ Result FieldConnection<Value, Handle, Write>::useLatest(ComponentWrite& componen
             }); !access) return access;
 
         const auto result = [&] {
-            struct Finish {
-                UiState& ui;
-                ComponentWrite& component;
-                bool previous;
-                ~Finish() {
-                    ui.cleanUpInstance(component, "useLatest: finish edit", [&](ComponentWrite::Instance& instance) {
-                        if (auto* field = TextFieldState::from(instance)) field->submitting = previous;
-                    });
-                }
-            } finish{ui, component, wasSubmitting};
+            const ScopeExit finish{[&] {
+                ui.cleanUpInstance(component, "useLatest: finish edit", [&](ComponentWrite::Instance& instance) {
+                    if (auto* field = TextFieldState::from(instance)) field->submitting = wasSubmitting;
+                });
+            }};
             using TextField = TypeModule<TextFieldHandle>;
             if (rich) {
                 auto value = latest;
@@ -407,7 +392,7 @@ Result FieldConnection<Value, Handle, Write>::useLatest(ComponentWrite& componen
         if (!result) return result;
         bool current = false;
         component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
-            auto& field = *TextFieldState::from(instance);
+            auto& field = TextFieldState::at(instance);
             current = field.source.installation() == installation;
             if (current) field.acceptValue(std::move(latest));
             return {};
@@ -417,7 +402,7 @@ Result FieldConnection<Value, Handle, Write>::useLatest(ComponentWrite& componen
     } else {
         using Instance = FieldInstance<FieldConnection>;
         if (auto access = component.updateInstance("useLatest", [&](ComponentWrite::Instance& instance) -> Result {
-                auto& field = instance.state<Instance>()->connection;
+                auto& field = instance.require<Instance>().connection;
                 if constexpr (std::is_same_v<Handle, SliderHandle>)
                     if (field.value != field.sourceValue) ui.sliderLand(id);
                 field.value = field.shownFor(field.sourceValue);

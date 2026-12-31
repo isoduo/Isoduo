@@ -10,11 +10,7 @@ template <> struct TypeModule<RadioGroupHandle> {
     using State = FieldInstance<RadioConnection>;
     template <class Inspect>
     static Result inspect(const ComponentRead& c, std::string_view site, Inspect&& inspectState) {
-        return c.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool) -> Result {
-            const auto* state = instance.state<State>();
-            if (!state) throw std::logic_error("Component has no radio group state");
-            return inspectState(*state);
-        });
+        return detail::inspectState<State>(c, site, "Component has no radio group state", inspectState);
     }
     static bool confirmed(const ComponentRead& c) {
         bool pending = false;
@@ -26,7 +22,7 @@ template <> struct TypeModule<RadioGroupHandle> {
     }
     static Result installItems(ComponentWrite& c, std::vector<OptionItem>& items) {
         return c.updateInstance("Ui::addRadioGroup", [&](ComponentWrite::Instance& instance) -> Result {
-            instance.state<State>()->connection.policy.items = std::move(items);
+            instance.require<State>().connection.policy.items = std::move(items);
             return {};
         });
     }
@@ -53,7 +49,7 @@ template <> struct TypeModule<RadioGroupHandle> {
             [&value](ComponentWrite& c) -> Result {
                 bool same = false;
                 if (auto access = c.inspectInstance("RadioGroupHandle::select", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                        same = instance.state<State>()->connection.value == value;
+                        same = instance.require<State>().connection.value == value;
                         return {};
                     }); !access) return access;
                 return same ? Result{} : RadioConnection::edit(c, value);
@@ -76,7 +72,7 @@ template <> struct TypeModule<RadioGroupHandle> {
             },
             [&value, enabled](ComponentWrite& c) -> Result {
                 const auto result = c.updateInstance("RadioGroupHandle::enableOption", [&](ComponentWrite::Instance& instance) -> Result {
-                    auto& items = instance.state<State>()->connection.policy.items;
+                    auto& items = instance.require<State>().connection.policy.items;
                     const auto found = std::ranges::find(items, value, &OptionItem::value);
                     if (found == items.end()) return {Status::invalidValue, u"Unknown option"};
                     found->enabled = enabled;
@@ -255,7 +251,7 @@ public:
         if (!release.pressedOption || release.pressedOption != release.option) return {};
         std::optional<OptionValue> value;
         if (auto access = c.inspectInstance("radio group pointer release", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                const auto& items = instance.state<Module::State>()->connection.policy.items;
+                const auto& items = instance.require<Module::State>().connection.policy.items;
                 if (*release.option < items.size()) value = items[*release.option].value;
                 return {};
             }); !access) return access;

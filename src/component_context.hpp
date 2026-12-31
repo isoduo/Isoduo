@@ -23,6 +23,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -221,6 +222,11 @@ public:
     public:
         explicit Instance(const InstanceState* state) : state_(state) {}
         template <class State> const State* state() const { return dynamic_cast<const State*>(state_); }
+        // The state a component of this type is known to have; a missing one is an internal framework error.
+        template <class State> const State& require(const char* missing = "Component has no field state") const {
+            if (const auto* found = state<State>()) return *found;
+            throw std::logic_error(missing);
+        }
     private:
         const InstanceState* state_;
     };
@@ -269,6 +275,10 @@ public:
     public:
         explicit Instance(InstanceState* state) : state_(state) {}
         template <class State> State* state() { return dynamic_cast<State*>(state_); }
+        template <class State> State& require(const char* missing = "Component has no field state") {
+            if (auto* found = state<State>()) return *found;
+            throw std::logic_error(missing);
+        }
     private:
         InstanceState* state_;
     };
@@ -300,7 +310,7 @@ public:
     Result pasteClipboard();                             // paste what the clipboard holds
     Result deleteSelection();                            // Delete: the selection, nothing when there is none
     Result editKey(KeyPress key);                        // the keys a text field takes
-    void replaceRich(RichText value);                    // the owner's refresh: text and a rich field's styles, history dropped
+    Result replaceRich(RichText value);                  // the owner's refresh: text and a rich field's styles, history dropped
     bool scrollLinesTo(unsigned first);                  // clamps; true when the position changed
     void settleLines(TextFieldView& view, int textSize, int width);  // arrange hands over its lines, gets view.first back
     void setBlurCallback(std::function<void()> callback);  // empty removes it

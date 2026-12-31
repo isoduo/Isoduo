@@ -45,7 +45,7 @@ template <> struct TypeModule<CheckboxHandle> {
             [](ComponentWrite& c) -> Result {
                 bool next = false;
                 if (auto access = c.inspectInstance("CheckboxHandle::toggle", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                        next = !instance.state<State>()->connection.value;
+                        next = !instance.require<State>().connection.value;
                         return {};
                     }); !access) return access;
                 return CheckboxConnection::edit(c, next);

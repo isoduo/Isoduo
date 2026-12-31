@@ -49,7 +49,7 @@ Result UiState::submitField(ComponentWrite& component, bool command) {
     std::optional<ConfirmFieldChange> change;
     constexpr auto site = "submitField: write";
     if (auto access = component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
-            auto& field = *TextFieldState::from(instance);
+            auto& field = TextFieldState::at(instance);
             if (field.submitting) return {};
             writer = command ? field.confirmed.hold() : field.immediate.hold();
             if (!writer) return {};
@@ -61,16 +61,12 @@ Result UiState::submitField(ComponentWrite& component, bool command) {
     if (!writer) return notify();
 
     const auto result = [&] {
-        struct Finish {
-            UiState& ui;
-            const ComponentIdentity& identity;
-            ~Finish() {
-                // Execution cleanup is required even when the original is pending or the UI stopped.
-                ui.cleanUpInstance(identity, "submitField: finish write", [](ComponentWrite::Instance& instance) {
-                    TextFieldState::from(instance)->submitting = false;
-                });
-            }
-        } finish{*this, identity};
+        const ScopeExit finish{[&] {
+            // Execution cleanup is required even when the original is pending or the UI stopped.
+            cleanUpInstance(identity, "submitField: finish write", [](ComponentWrite::Instance& instance) {
+                if (auto* field = TextFieldState::from(instance)) field->submitting = false;
+            });
+        }};
         return callApplication(Stop{site}, std::array{command ? &invoking_ : nullptr}, [&] {
             if (const auto* rich = std::get_if<RichTextWrite>(&writer->callback))
                 return (*rich)(std::get<Change<TextFieldHandle, RichText>>(*change));
@@ -81,7 +77,7 @@ Result UiState::submitField(ComponentWrite& component, bool command) {
     if (stopped()) return {Status::failed, {}};
     bool current = false;
     component.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
-        auto& field = *TextFieldState::from(instance);
+        auto& field = TextFieldState::at(instance);
         current = field.source.installation() == installation;
         if (current && *result) {
             if (auto* rich = std::get_if<Change<TextFieldHandle, RichText>>(&*change))
@@ -97,17 +93,21 @@ Result UiState::submitField(ComponentWrite& component, bool command) {
     auto notification = notify();
     return notification ? *result : notification;
 }
-void UiState::replaceRich(const ComponentIdentity& identity, RichText rich) {
+Result UiState::replaceRich(const ComponentIdentity& identity, RichText rich) {
     OperationScope operation(this);
-    if (!inspectOriginalInstance(identity, "replaceRich: validate", [&](const ComponentRead::Instance& instance, bool) -> Result {
+    if (auto access = inspectOriginalInstance(identity, "replaceRich: validate", [&](const ComponentRead::Instance& instance, bool) -> Result {
             if (!TextFieldState::from(instance) || !validTextValue(*find(identity.id_), rich.text))
                 return {Status::invalidValue, u"Invalid owner refresh"};
             return {};
-        })) throw std::invalid_argument("Invalid owner refresh");
+        }); !access) {
+        if (access.status != Status::invalidValue) return access;  // the component is gone, or the UI stopped
+        throw std::invalid_argument("Invalid owner refresh");
+    }
     if (composing_ == identity.id_) compositionCancel();
     cleanUpInstance(identity, "replaceRich: refresh", [&](ComponentWrite::Instance& instance) {
-        TextFieldState::from(instance)->refresh(std::move(rich));
+        TextFieldState::at(instance).refresh(std::move(rich));
     });
+    return {};
 }
 
 // ---- The semantic tree's reads: no diagnostic, and no operation scope, so nothing is captured or committed.
@@ -172,10 +172,10 @@ Result UiState::selectPointer(std::string_view id, unsigned anchor, unsigned car
     if (auto access = available(target); !access) return access;
     const auto identity = identityOf(*find(target));
     if (auto result = performDeclared(identity, TextFieldModule::select(anchor, caret)); !result) return result;
-    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     ComponentWrite write(*this, *find(target));
     return write.updateInstance("selectPointer: affinity", [&](ComponentWrite::Instance& instance) -> Result {
-        TextFieldState::from(instance)->placeCaret(caret, upstream);
+        TextFieldState::at(instance).placeCaret(caret, upstream);
         return {};
     });
 }
@@ -212,10 +212,10 @@ void UiState::captureTextIntent(TextIntent& intent, const TextFieldState& field)
 
 Result UiState::continueTextIntent(const TextIntent& intent, bool editing) {
     const auto& id = intent.identity.id_;
-    if (auto access = componentAdmission(id, &intent.identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(intent.identity); !access) return access;
     if (auto access = editing ? writable(id) : available(id); !access) return access;
     return inspectOriginalInstance(intent.identity, "continueTextIntent", [&](const ComponentRead::Instance& instance, bool) -> Result {
-        const auto& field = *TextFieldState::from(instance);
+        const auto& field = TextFieldState::at(instance);
         if (field.composing() || textSession_ != intent.session || field.editing().revision != intent.revision ||
             field.editing().selectionChanges != intent.selectionChanges)
             return {Status::busy, u"Text or selection has changed"};
@@ -228,9 +228,9 @@ Result UiState::writeSelection(const ComponentIdentity& identity, ClipboardActio
     TextIntent intent{identity};
     std::optional<ClipboardData> data;
     bool rich = false;
-    if (auto access = componentAdmission(target, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     if (auto access = inspectOriginalInstance(identity, "writeSelection: capture", [&](const ComponentRead::Instance& instance, bool) -> Result {
-            const auto& field = *TextFieldState::from(instance);
+            const auto& field = TextFieldState::at(instance);
             if (field.editing().begin() == field.editing().end()) return {};
             data = field.selectionData();
             rich = field.isRich();
@@ -262,9 +262,9 @@ Result UiState::pasteClipboard(std::string_view id) {
     bool rich = false;
     if (auto access = writable(target); !access) return access;
     if (auto access = inspectOriginalInstance(identity, "pasteClipboard: capture", [&](const ComponentRead::Instance& instance, bool) -> Result {
-            const auto* field = TextFieldState::from(instance);
-            captureTextIntent(intent, *field);
-            rich = field->isRich();
+            const auto& field = TextFieldState::at(instance);
+            captureTextIntent(intent, field);
+            rich = field.isRich();
             return {};
         }); !access) return access;
     if (!clipboard_) return beginClipboard(intent, ClipboardAction::paste, rich);
@@ -290,14 +290,14 @@ Result UiState::pasteClipboard(std::string_view id) {
 }
 // The private payload must describe the same text as its plain representation.
 Result UiState::applyClipboard(const ComponentIdentity& identity, std::u16string_view text, std::string_view payload) {
-    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     if (!payload.empty() && isRich(identity.id_)) {
         auto rich = parseRichPayload(payload);
         if (rich && rich->text == normalizePaste(text, u'\n')) {
             if (auto result = writable(identity.id_); !result) return result;
             unsigned first = 0, last = 0;
             if (auto access = inspectOriginalInstance(identity, "applyClipboard", [&](const ComponentRead::Instance& instance, bool) -> Result {
-                    const auto& session = TextFieldState::from(instance)->editing();
+                    const auto& session = TextFieldState::at(instance).editing();
                     first = session.begin();
                     last = session.end();
                     return {};
@@ -345,11 +345,11 @@ Result UiState::setTypingStyle(std::string_view id, TextStyle style) {
     return performDeclared(identityOf(*component), TextFieldModule::setTypingStyle(style));
 }
 Result UiState::commitStyle(const ComponentIdentity& identity, std::vector<StyleSpan> spans) {
-    if (auto access = componentAdmission(identity.id_, &identity.lifetime_); !access) return access;
+    if (auto access = componentAdmission(identity); !access) return access;
     ComponentWrite write(*this, *find(identity.id_));
     bool changed = false;
     if (auto access = write.updateInstance("commitStyle", [&](ComponentWrite::Instance& instance) -> Result {
-            changed = TextFieldState::from(instance)->applyStyle(std::move(spans));
+            changed = TextFieldState::at(instance).applyStyle(std::move(spans));
             return {};
         }); !access) return access;
     return changed ? TextFieldState::writeDraft(write) : Result{};

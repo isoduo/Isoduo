@@ -44,6 +44,9 @@ struct TextFieldState : FieldConnection<std::u16string, TextFieldHandle, TextFie
         const auto* instance = c.state<Instance>();
         return instance ? &instance->connection : nullptr;
     }
+    // The state of a component known to be a text field.
+    static TextFieldState& at(ComponentWrite::Instance c) { return c.require<Instance>().connection; }
+    static const TextFieldState& at(ComponentRead::Instance c) { return c.require<Instance>().connection; }
     // What a drag grows the selection by.
     enum class Unit { character, word, paragraph };
 private:

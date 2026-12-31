@@ -2165,6 +2165,151 @@ void typedTextFollowsTheMenuItWasDeliveredTo() {
         EXPECT_EQ(commands, 0);
     }
 }
+// A key is meant for what had the keyboard when it was delivered, as typed text is.
+struct KeyWorld : ScrollWorld {
+    detail::UiState& host = detail::access(ui);
+    int writes = 0, pressed = 0, other = 0;
+    std::optional<TextFieldHandle> field;
+    ButtonHandle press = button("press", pressed), second = button("second", other);
+    DropdownHandle dropdown = test::requireValue(ui.addDropdown({.id = "dropdown", .label = u"Dropdown"}, choices));
+    DialogHandle dialog;
+    KeyWorld() {
+        field = addField();
+        check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"a"}}; }, [](std::function<void()>) { return [] {}; }})) &&
+              bool(dropdown.connectConfirmed([](const auto&) { return Result{}; })), "The dropdown is connected");
+        const auto accept = test::requireValue(ui.addButton({.id = "accept", .label = u"Accept"}));
+        check(bool(accept.bind([this] { ++other; return Result{}; })), "Bind the dialog's button");
+        dialog = test::requireValue(ui.addDialog("dialog", {accept}, accept, press, [](bool) {}));
+        check(bool(ui.addShortcut({Key::other, u'S', true}, second)) &&
+              bool(ui.addContextMenu(press, {{.id = "app.run", .label = u"Run", .action = [this](const auto&) { ++other; return Result{}; }}},
+                                     MenuMode::replace)), "Attach the shortcut and the menu");
+    }
+    ButtonHandle button(const char* id, int& count) {
+        auto made = test::requireValue(ui.addButton({.id = id, .label = u"Button"}));
+        check(bool(made.bind([&count] { ++count; return Result{}; })), "Bind the button");
+        return made;
+    }
+    TextFieldHandle addField() {
+        auto made = test::requireValue(ui.addTextField({.id = "field"}));
+        check(bool(made.connectSource({[] { return std::u16string(u"ab"); }, test::ignoreNotifications})) &&
+              bool(made.connectImmediate([this](const auto&) { ++writes; return Result{}; })), "The field takes writes");
+        return made;
+    }
+    void openMenu() { check(bool(ui.openContextMenu(press, MenuPosition{0, 0})), "The menu opens"); }
+};
+void keyGoesNowhereWhenAReadTakesItsTarget() {
+    struct Case {
+        const char* name;
+        KeyPress key;
+        Status status;
+        std::function<void(KeyWorld&)> before, read, expect;
+    };
+    const auto caretAtStart = [](KeyWorld& w) {
+        check(bool(w.field->focus()) && bool(w.host.keyDown({Key::home})), "The field has the keyboard");
+    };
+    const auto onPress = [](KeyWorld& w) { check(bool(w.press.focus()), "The button has the keyboard"); };
+    const auto toSecond = [](KeyWorld& w) { check(bool(w.second.focus()), "A source read moves the focus"); };
+    const auto toField = [](KeyWorld& w) { check(bool(w.field->focus()), "A source read focuses the field"); };
+    const auto untouched = [](KeyWorld& w) { EXPECT_EQ(w.writes + w.pressed + w.other, 0); };
+    const Case cases[] = {
+        {"delete, focus moved", {Key::del}, Status::busy, caretAtStart, toSecond, untouched},
+        {"backspace, field removed", {Key::backspace}, Status::notFound, caretAtStart,
+         [](KeyWorld& w) { check(bool(w.field->remove()), "A source read removes the field"); }, untouched},
+        {"delete, field replaced", {Key::del}, Status::notFound, caretAtStart,
+         [](KeyWorld& w) {
+             check(bool(w.field->remove()), "A source read removes the field");
+             w.field = w.addField();
+             check(bool(w.field->focus()), "and focuses its replacement");
+         }, untouched},
+        {"enter, focus moved", {Key::enter}, Status::busy, onPress, toSecond, untouched},
+        {"space, focus moved", {Key::space}, Status::busy, onPress, toSecond,
+         [](KeyWorld& w) { EXPECT_TRUE(bool(w.host.keyUp(Key::space))); EXPECT_EQ(w.pressed + w.other, 0); }},
+        {"shortcut, focus moved", {Key::other, false, true, false, u'S'}, Status::busy, onPress, toField, untouched},
+        {"tab, focus taken", {Key::tab}, Status::busy, [](KeyWorld&) {}, toField,
+         [](KeyWorld& w) { EXPECT_EQ(w.host.focused(), "field"); }},
+        {"enter, dialog opened", {Key::enter}, Status::busy, onPress,
+         [](KeyWorld& w) { check(bool(w.dialog.open()), "A source read opens the dialog"); }, untouched},
+        {"escape, menu opened", {Key::escape}, Status::notFound, onPress, [](KeyWorld& w) { w.openMenu(); },
+         [](KeyWorld& w) { EXPECT_TRUE(w.host.menuView()); }},
+        {"enter, menu closed", {Key::enter}, Status::notFound, [](KeyWorld& w) { check(bool(w.press.focus()), "Focus"); w.openMenu(); },
+         [](KeyWorld& w) { check(bool(w.ui.closeContextMenu()), "A source read closes the menu"); }, untouched},
+        {"enter, popup closed", {Key::enter}, Status::notFound,
+         [](KeyWorld& w) { check(bool(w.dropdown.focus()) && bool(w.dropdown.open()), "The dropdown is open"); },
+         [](KeyWorld& w) { w.host.closePopup(); }, [](KeyWorld& w) { EXPECT_FALSE(w.host.popupOpen("dropdown")); }},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        KeyWorld world;
+        c.before(world);
+        world.duringRead = [&] { c.read(world); };
+        EXPECT_EQ(world.host.keyDown(c.key).status, c.status);
+        EXPECT_FALSE(world.duringRead) << "The key's capture reads the source";
+        c.expect(world);
+        EXPECT_FALSE(world.ui.stopReason());
+    }
+}
+// Keys that need no focused component keep working when the reads of the capture leave their target alone.
+void keysWithoutAFocusedComponentStillActAfterTheCapture() {
+    KeyWorld world;
+    const auto press = [&](KeyPress key) {
+        world.duringRead = [] {};
+        EXPECT_TRUE(bool(world.host.keyDown(key)));
+        EXPECT_FALSE(world.duringRead) << "The key's capture reads the source";
+    };
+    press({Key::other, false, true, false, u'S'});
+    EXPECT_EQ(world.other, 1) << "A shortcut";
+    press({Key::tab});
+    EXPECT_FALSE(world.host.focused().empty()) << "Tab";
+    check(bool(world.press.focus()), "Focus the menu's target");
+    press({Key::menu});
+    EXPECT_TRUE(world.host.menuView()) << "The menu key";
+    press({Key::escape});
+    EXPECT_FALSE(world.host.menuView()) << "A key of the open menu";
+    check(bool(world.dialog.open()), "Open the dialog");
+    press({Key::escape});
+    EXPECT_FALSE(test::requireValue(world.dialog.isOpen())) << "Escape for a dialog";
+}
+// Releasing Space invokes only the button it armed, whatever the reads of the release's capture do.
+void spaceReleaseStaysWithTheButtonItArmed() {
+    for (const bool removed : {false, true}) {
+        SCOPED_TRACE(removed ? "button removed" : "focus moved");
+        KeyWorld world;
+        // The second button is nothing the dialog refers to, so it can be removed.
+        check(bool(world.second.focus()) && bool(world.host.keyDown({Key::space})), "Space arms the button");
+        world.duringRead = [&] {
+            check(bool(removed ? world.second.remove() : world.press.focus()), "A source read takes the armed button");
+        };
+        EXPECT_TRUE(bool(world.host.keyUp(Key::space)));
+        EXPECT_FALSE(world.duringRead) << "The release's capture reads the source";
+        EXPECT_EQ(world.pressed + world.other, 0);
+    }
+}
+// A dialog closed and opened again during the capture starts at its top: the wheel was meant for the earlier opening.
+void wheelLeavesADialogReopenedByItsCapture() {
+    ScrollWorld world;
+    std::vector<ComponentHandle> members;
+    std::vector<layout::Node> rows;
+    for (int i = 0; i < 12; ++i) {
+        const auto row = test::requireValue(world.ui.addButton({.id = "row" + std::to_string(i), .label = u"Row"}));
+        members.push_back(row);
+        rows.push_back(layout::component(row));
+    }
+    const auto first = std::get<ButtonHandle>(members.front());
+    const auto fallback = test::requireValue(world.ui.addButton({.id = "fallback", .label = u"Fallback"}));
+    const auto dialog = test::requireValue(world.ui.addDialog("dialog", members, first, fallback, [](bool) {}));
+    const auto root = layout::modal(layout::component(world.filler), layout::column(std::move(rows)), dialog);
+    const auto show = [&] { return arrange(root, world.ui, webAppearance(), world.measure, 300, 200, 1, world.page); };
+    check(bool(dialog.open()), "Open the dialog");
+    const auto frame = show();
+    ASSERT_FALSE(frame.regions.empty());
+    ASSERT_TRUE(frame.regions.front().modalContent && frame.regions.front().maximum > 0);
+    world.duringRead = [&] { check(bool(dialog.settle(false)) && bool(dialog.open()), "A source read reopens the dialog"); };
+    const auto moved = frame.wheel(world.ui, frame.modalPanel.x + 1, frame.modalPanel.y + 1, -24);
+    EXPECT_FALSE(world.duringRead) << "The wheel's capture reads the source";
+    ASSERT_TRUE(bool(moved));
+    EXPECT_FALSE(*moved.get());
+    EXPECT_EQ(show().regions.front().state->offset, 0);
+}
 // The pointer can leave while the capture for a hover refresh reads the sources: the position it was at is gone.
 void hoverRefreshForgetsAPointerThatLeftDuringItsCapture() {
     ScrollWorld world;
@@ -2258,5 +2403,9 @@ TEST(removals, wheelLeavesAContextMenuClosedByItsCapture) {
 TEST(removals, scrollRechecksItsDecisionAfterTheCapture) { scrollRechecksItsDecisionAfterTheCapture(); }
 TEST(removals, hostTextStaysOutOfTheFieldAReadGaveTheInputTo) { hostTextStaysOutOfTheFieldAReadGaveTheInputTo(); }
 TEST(removals, typedTextFollowsTheMenuItWasDeliveredTo) { typedTextFollowsTheMenuItWasDeliveredTo(); }
+TEST(removals, keyGoesNowhereWhenAReadTakesItsTarget) { keyGoesNowhereWhenAReadTakesItsTarget(); }
+TEST(removals, keysWithoutAFocusedComponentStillActAfterTheCapture) { keysWithoutAFocusedComponentStillActAfterTheCapture(); }
+TEST(removals, spaceReleaseStaysWithTheButtonItArmed) { spaceReleaseStaysWithTheButtonItArmed(); }
+TEST(removals, wheelLeavesADialogReopenedByItsCapture) { wheelLeavesADialogReopenedByItsCapture(); }
 TEST(removals, hoverRefreshForgetsAPointerThatLeftDuringItsCapture) { hoverRefreshForgetsAPointerThatLeftDuringItsCapture(); }
 }

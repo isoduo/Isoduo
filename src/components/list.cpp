@@ -15,19 +15,11 @@ template <> struct TypeModule<ListHandle> {
 
     template<class Local>
     static Result inspect(const ComponentRead& c, std::string_view site, Local&& local) {
-        return c.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool readOnly) -> Result {
-            const auto* state = instance.state<State>();
-            if (!state) throw std::logic_error("Component has no list state");
-            return local(*state, readOnly);
-        });
+        return inspectState<State>(c, site, "Component has no list state", local);
     }
     template<class Local>
     static Result update(ComponentWrite& c, std::string_view site, Local&& local) {
-        return c.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
-            auto* state = instance.state<State>();
-            if (!state) throw std::logic_error("Component has no list state");
-            return local(*state);
-        });
+        return updateState<State>(c, site, "Component has no list state", local);
     }
     static Reader reader(const ComponentRead& c, std::string_view site) {
         Reader reader;

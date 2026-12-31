@@ -102,11 +102,12 @@ Query<bool> scrollRegion(const Frame& frame, detail::UiState& owner, const Scrol
     });
     const bool popupScroll = popup != frame.overlays.end();
     const auto popupRevision = owner.popupRevision();
+    const auto dialogOpening = owner.dialogRevision();
     const auto admits = [&] {
         if (owner.stopped() || owner.retiredComponent(region.component)) return false;
         if (popupScroll && (!owner.popupOpen(popup->id) || owner.popupRevision() != popupRevision)) return false;
-        // An open dialog blocks the page behind it, but scrolls its own content.
-        return popupScroll || region.modalContent || (!frame.modal && !owner.modal());
+        // An open dialog blocks the page behind it, but scrolls its own content, until it is opened again.
+        return popupScroll || (region.modalContent ? owner.dialogRevision() == dialogOpening : !frame.modal && !owner.modal());
     };
     // The state may belong to the component: it is read only while the region is admitted.
     const auto target = [&] {
