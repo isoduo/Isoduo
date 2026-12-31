@@ -9,7 +9,7 @@ set(ENV{GITHUB_RUN_ID} 424242)
 set(ENV{GITHUB_RUN_ATTEMPT} 2)
 foreach(case IN ITEMS matched wrong-attempt matched-gcc bad-preset stale missing dirty wrong-compiler wrong-config headless
     wrong-run missing-stamp missing-context local
-    missing-case failed-case skipped-case)
+    missing-case failed-case skipped-case duplicate-case)
   set(build "${FIXTURE_ROOT}/${case}")
   file(MAKE_DIRECTORY "${build}")
   file(WRITE "${build}/CTestTestfile.cmake" "")
@@ -26,6 +26,9 @@ foreach(case IN ITEMS matched wrong-attempt matched-gcc bad-preset stale missing
         elseif(case STREQUAL "skipped-case")
           set(command "echo unavailable")
           set(properties " SKIP_REGULAR_EXPRESSION unavailable")
+        elseif(case STREQUAL "duplicate-case")
+          file(APPEND "${build}/CTestTestfile.cmake" "add_test(${name} [==[${CMAKE_COMMAND}]==] -E true)\n"
+            "set_tests_properties(${name} PROPERTIES LABELS linux_clipboard_transfer)\n")
         endif()
       endif()
       file(APPEND "${build}/CTestTestfile.cmake"
