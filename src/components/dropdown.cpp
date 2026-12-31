@@ -20,8 +20,8 @@ template <> struct TypeModule<DropdownHandle> {
         bool reveal = true;  // the next layout of the popup scrolls the candidate into view
     };
     template <class Inspect>
-    static Result inspect(const ComponentRead& c, std::string_view site, Inspect&& inspectState) {
-        return detail::inspectState<State>(c, site, "Component has no dropdown state", inspectState);
+    static Result inspect(const ComponentRead& c, std::string_view site, Inspect&& local) {
+        return detail::inspectState<State>(c, site, "Component has no dropdown state", local);
     }
     static bool confirmed(const ComponentRead& c) {
         bool pending = false;
