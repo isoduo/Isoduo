@@ -97,11 +97,13 @@ int wmain(int argc, wchar_t** argv) {
         isoduo::DesktopConfig options; options.title = argc > 1 && std::wstring_view(argv[1]) == L"material" ? u"Isoduo Settings Demo — Material-inspired" : u"Isoduo Settings Demo — Minimal Web";
         const DWORD launcher = axeLauncher(argc, argv);
         // Set before the window exists, so the trial client can tell this process's taskbar button from any other.
-        if (argc == 3 && std::wstring_view(argv[2]) == L"--taskbar-id") {
+        const bool taskbar = argc == 3 && std::wstring_view(argv[2]) == L"--taskbar-id";
+        if (taskbar) {
             const auto id = uiaDemo::taskbarIdPrefix + std::to_wstring(GetCurrentProcessId());
             test::check(SUCCEEDED(SetCurrentProcessExplicitAppUserModelID(id.c_str())), "taskbar ID not set");
         }
-        isoduo::detail::DesktopHost host(demo.ui, appearance, [&] { return demo.page(); }, demo.scroll, options, false, launcher == 0);
+        // A window which refuses activation gets no taskbar button, so the taskbar trial opens an ordinary one.
+        isoduo::detail::DesktopHost host(demo.ui, appearance, [&] { return demo.page(); }, demo.scroll, options, false, launcher == 0 && !taskbar);
         host.onCloseRequest([&] { return demo.requestClose() ? isoduo::CloseDecision::close : isoduo::CloseDecision::keepOpen; });
         demo.onClose([&] { host.onCloseRequest({}); PostMessageW(host.window(), WM_CLOSE, 0, 0); });
         demo.onDirtyChanged([&](bool dirty) { auto title = (dirty ? u"*" : u"") + options.title; SetWindowTextW(host.window(), reinterpret_cast<const wchar_t*>(title.c_str())); });
