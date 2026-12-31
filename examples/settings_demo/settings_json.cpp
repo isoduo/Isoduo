@@ -32,7 +32,7 @@ static bool noteValue(const Json& item, Item& out) {
     if (!text(*it,"text",value.text,200,false,true)) return false;
     auto list=it->find("spans"); if (list==it->end() || !list->is_array() || list->size()>1000) return false;
     for (auto& entry:*list) {
-        isoduo::StyleSpan span; int start=0, length=0; std::string color;
+        isoduo::StyleSpan span; int start=0, length=0;
         if (!entry.is_object() || !integer(entry,"start",start) || !integer(entry,"length",length)) return false;
         span.start=static_cast<unsigned>(start); span.length=static_cast<unsigned>(length);
         for (auto& [key,member]:entry.items()) {
