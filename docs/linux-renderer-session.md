@@ -26,6 +26,9 @@ Keep this count independent of the lifecycle and PR selection trials.
 
 The trial reuses the desktop build and the lifecycle tool installation.
 It adds 26 desktop launches per compiler, each with a 240-second watchdog.
-Record the hosted step duration for both configurations before promotion.
+Read its cost in the Linux desktop clang and gcc jobs from the durations of
+`Verify renderer trial reporting controls`, `Trial isolated Linux renderer
+sessions` and `Upload renderer session trial verdicts`. Record the values for
+both configurations on the ticket before promotion.
 Physical presentation, live compositor timing, hardware recovery and
 pre-release author verification remain separate acceptance steps.

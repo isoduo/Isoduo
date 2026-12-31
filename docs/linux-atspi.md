@@ -40,7 +40,10 @@ skip, timeout or leak before restarting the count.
 
 Reuse the Linux desktop builds. Per compiler, the added runner cost is
 one small client build and ten isolated session starts, including two
-half-second waits. Measure total duration on the first hosted run.
+half-second waits. Read it in the Linux desktop clang and gcc jobs from the
+durations of `Check AT-SPI report validation`, `Install AT-SPI trial services`,
+`Trial native X11 and Wayland AT-SPI events` and the artifact upload after it.
+Record the values on the ticket, not here.
 The virtual sessions cover accessibility protocol behavior with real
 registry services and software graphics. External assistive-tool
 behavior, coordinate checks and pre-publication real desktop

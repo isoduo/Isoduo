@@ -96,7 +96,11 @@ Limits of these bands:
   attributed to a rule, and such rules show `Not reported`.
 - They order the rules by cost and do not predict the time of a CI job. A rule
   run in a CI pass of its own also pays for parsing every file.
-- Hosted runner cost has not been measured. It needs a hosted run.
+- The bands were not measured on hosted runners, and no hosted step reports time
+  per rule. The hosted time of the pass is the `cpp_diagnostics` CTest time in
+  the log of each analysis job: the `Static analysis / <preset>` CTest step,
+  `Run static analysis checks` on Linux desktop and `Run remaining desktop
+  static analysis` in Render.
 
 Findings are unique file, line and column positions from both versions
 together. "Product" is `src` and `include`. The classification of a rule with

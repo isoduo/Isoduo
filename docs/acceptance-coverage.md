@@ -41,10 +41,10 @@ Until then, retain the private completeness checks and investigate omissions.
 Read the [CTest registrations](../CMakeLists.txt) and
 [Linux registrations](../cmake/LinuxDesktop.cmake) alongside the workflows.
 
-| Workflow | Selection at the inventory revision |
+| Workflow | Selection |
 | --- | --- |
 | [Core](../.github/workflows/core.yml) | Windows clang-cl Debug and Release core, MSVC Release core. Shared behavior also runs in Linux Release core with Clang and GCC. Core has no native desktop. |
-| [Linux](../.github/workflows/linux.yml) | Both compilers build the Release desktop. The [desktop presets](../cmake/LinuxPresets.json) stop after build. Explicit steps select static checks, `linux_x11_events`, `wayland_window`, `linux_x11_clipboard_events`, `wayland_clipboard_events`, `linux_x11_clipboard_repaint` and `wayland_clipboard_repaint`. A [separate driver](../cmake/ci/TestLinuxRendererFaultSweep.cmake) runs the X11 fault sweep under Xvfb for OpenGL and Vulkan. |
+| [Linux](../.github/workflows/linux.yml) | Both compilers build the Release desktop. The [desktop presets](../cmake/LinuxPresets.json) stop after build. Explicit desktop steps run the case inventories, the display-independent checks, static checks, `linux_x11_events`, `wayland_window`, `linux_x11_clipboard_events`, `wayland_clipboard_events`, `linux_x11_clipboard_repaint` and `wayland_clipboard_repaint`. A [separate driver](../cmake/ci/TestLinuxRendererFaultSweep.cmake) runs the X11 fault sweep under Xvfb for OpenGL and Vulkan. Advisory steps trial window closure, clipboard transfer, AT-SPI, renderer sessions and focus, layout and shutdown. |
 | [Render](../.github/workflows/render.yml) | Windows clang-cl Release runs the full desktop suite with Mesa llvmpipe and lavapipe, including `uia_*`. It handles naming and no-driver tests separately. Debug selects diagnostics, renderer failure, the OpenGL sweep and Vulkan validation tests. A Release result cannot fill a Debug row. |
 | [UIA trial](../.github/workflows/uia.yml) | Optional Windows clang-cl Release `^uia_` selection overlaps Render. Track its first attempts separately. Neither this filter nor Render invokes Axe.Windows. |
 
@@ -80,9 +80,8 @@ These ordinary checks run during full execution, including PR comparisons
 and conservative fallback. Match each named result to the request and preset.
 Budget two extra CTest invocations per desktop job (inventory and execution)
 and one negative fixture suite per Linux core job. No extra build or runner
-is scheduled. Use the two desktop step durations and fixture times for
-incremental cost once hosted results exist. Keep all repeats open pending
-matching evidence and review.
+is scheduled. [Hosted runner cost](#hosted-runner-cost) names the steps that
+show this cost. Keep all repeats open pending matching evidence and review.
 
 | Check | Expected fixture result | Repeat eligible for retirement | Remaining work |
 | --- | --- | --- | --- |
@@ -151,9 +150,18 @@ CI step is identified.
 | Registered `drawing_frames_*` | Frame trace shows ordered times, no extra submissions for callback-only work, pause when clipped, resume after reveal or rebuild and idle after the final request. | Repeating the scripted frame sequence | Count actual submissions and observe hide, restore and pacing under each compositor. |
 | Registered `desktop_focus_reveal_*`, `desktop_layout_retained_*`, `desktop_layout_initially_invalid_*` | Frame bounds reveal the focused item. Invalid layout reports a diagnostic and retains surviving content or shows a blank initial page. | Repeating those focus and layout transitions | Resize and change output scale. Compare measured bounds, caret hits, scrolling and dropdown selection with real input. |
 | Registered `desktop_ui_stop_*`, `desktop_event_dispatch_error_*`, `desktop_application_exception_*`, `desktop_renderer_internal_*` and teardown tests | For page, post, close and renderer exceptions require the original stop cause even after a second fault. Check diagnostic before closure and the prescribed teardown exit in the [failure tests](../README.md#presentation-verification). | Reinjecting the same faults on a matched backend | Run the native exception suites on uncovered sessions and drivers. Verify the real failure prompt and retry or cancel through the desktop helper. |
-| `renderer_fault_sweep_*` and native `faults` | CI directly invokes only the X11 software sweep. Require per-fault startup, paint, read-only failure and explicit rebuild outcomes. Return 77 supplies no coverage. | Repeating the same injected sweep on the same stack | Run both session sweeps, the OpenGL faults probe and the recovery prompt. Retain hardware recovery and Debug Vulkan validation where required. |
+| `renderer_fault_sweep_*` and native `faults` | The Linux desktop jobs run the X11 software sweep as a check. The advisory [renderer session trial](linux-renderer-session.md) repeats the sweep on X11 and Wayland with OpenGL and Vulkan. Require per-fault startup, paint, read-only failure and explicit rebuild outcomes. Return 77 supplies no coverage. | Repeating the same injected sweep on the same stack | Run both session sweeps until the trial is stable, plus the OpenGL faults probe and the recovery prompt. Retain hardware recovery and Debug Vulkan validation where required. |
 | [Linux renderer session trial](linux-renderer-session.md) | Clang and GCC Release each trial 26 isolated combinations of protocol, renderer and probe. Check backend identity, frame delivery and callback-only pacing, retained layout, and recovery after injected submission and acquisition faults. | Pending trial evidence for the same software-rendered step | Verify visible pixels, compositor timing and actual driver recovery on the physical Linux setups. |
 | IME fixtures above and native text geometry probe | Log value, selection and focus for single-line, multiline and styled fields. Commit once to the owner, preserve committed text on cancellation and save and reopen the result. | Replaying an equivalent scripted edit sequence | Run N17 and D23 with all five input methods on each specified desktop. Check actual candidate placement at the caret, Escape and focus changes. |
+
+Before promoting the clipboard transfer trial, require 20 consecutive distinct
+eligible hosted revisions with complete first attempts in both compiler
+configurations, with all ten cases passed and no retries, skips, timeouts or
+failures. A revision is unavailable when the tool installation or the trial
+step is skipped or cancelled, the JUnit artifact is missing or lacks a case, a
+case exits 77, or its isolated session does not start. An unavailable revision
+supplies no evidence and restarts the count, as a failure does. Investigate the
+setup diagnostic before starting another series.
 
 ## Windows and accessibility
 
@@ -204,12 +212,15 @@ RI04 opens the note color dropdown at a 660-pixel outer window width, dismisses 
 dropdown, and checks that the dialog blocks movement of the page thumb.
 
 Use 20 consecutive complete first-attempt runs of all six cases as the stability criterion
-before considering promotion. Retain the CTest results by SHA and configuration, include
-job duration for runner cost, and investigate every unavailable result or failure before
+before considering promotion. Retain the CTest results by SHA and configuration, read
+runner cost as [described below](#hosted-runner-cost), and investigate every unavailable result or failure before
 starting another consecutive series. Foreground loss or input refusal is reported as
 unavailable, and an incomplete run cannot count toward stability. Ordinary PR, full and
-fallback verification still use the existing deterministic checks. Hosted selection and
-controlled-failure evidence are pending. Keep the overlap fixture, the existing author
+fallback verification still use the existing deterministic checks. The workflow selects the
+trial on every pull request without the verification planner. The
+`validate_pointer_trial_inventory` CTest in the core jobs is its controlled failure: it
+rejects missing, duplicate, skipped, failed and errored results. It does not break the
+product. Stability stays open until the 20 runs exist. Keep the overlap fixture, the existing author
 checks, the real Bopomofo session and physical multi-monitor verification.
 For Axe.Windows require **26 distinct scans** with the expected state before
 and after each scan, the scanner version, exit status, findings, exclusion
@@ -252,8 +263,9 @@ Record the SHA, configuration, all 14 first-attempt outcomes and elapsed
 runner minutes including setup. Exit 77 reports an unavailable capability.
 Missing, skipped, failed, cancelled or stale cases earn no credit. Require
 20 consecutive complete first-attempt hosted passes before considering
-promotion. Investigate each failure and retain the first result. Hosted cost
-and stability are pending. No checklist step changes yet.
+promotion. Investigate each failure and retain the first result. Read hosted
+cost as [described below](#hosted-runner-cost). Stability is pending. No
+checklist step changes yet.
 
 Keep CR05 for physical input and actual taskbar Close in an isolated shell.
 The system command alone cannot establish Explorer delivery. Keep CR09-real
@@ -317,8 +329,35 @@ PR verification lists the trial once per configuration, and each run, including
 `windows-diagnostic-trial-<preset>-<sha>-<run>-<attempt>` with the JUnit result.
 Before promotion require 20 consecutive distinct eligible revisions on which
 both checks pass on the first attempt in both configurations. Investigate a
-failure or an unavailable observer and restart the count. Hosted results, a
-controlled failure and runner cost are pending.
+failure or an unavailable observer and restart the count. The two Render
+`Trial the Windows diagnostic output (DG03)` steps supply the hosted results.
+`windows_diagnostic_observer` in the same steps is the controlled failure.
+[Hosted runner cost](#hosted-runner-cost) names what to read. The stability
+count stays open.
+
+## Hosted runner cost
+
+This map records no measured values. For the tested SHA, open the named job and
+read the duration of each listed step, or the time CTest prints for a named test
+in that step's log. Record the value on the ticket with the run and attempt.
+Where a build is shared with other checks, its duration is not all incremental
+cost.
+
+| Ticket and check | Hosted job and steps | What the cost consists of |
+| --- | --- | --- |
+| [#165](https://github.com/isoduo/Isoduo/issues/165) display-independent checks | Linux desktop clang and gcc: `Run desktop checks without a display`. Linux clang: `Run remaining Clang core checks`. Linux gcc: `Run GCC core tests and project checks`. | Two CTest invocations on each shared desktop build, and the `linux_display_independent` fixture in each core job. |
+| [#166](https://github.com/isoduo/Isoduo/issues/166) window closure trial | Linux desktop clang and gcc: `Install virtual desktop trial tools`, `Build desktop`, `Trial native X11 and Wayland window closure`. | Tool installation shared with #167 to #170, two test executables in the shared build and eight isolated cases. |
+| [#167](https://github.com/isoduo/Isoduo/issues/167) clipboard transfer trial | Linux desktop clang and gcc: `Check Linux clipboard trial build validation`, `Collect isolated native clipboard evidence` and the artifact upload after it. | Two peer executables in the shared build, one validation fixture, ten isolated cases and the upload. |
+| [#168](https://github.com/isoduo/Isoduo/issues/168) AT-SPI trial | Linux desktop clang and gcc: `Check AT-SPI report validation`, `Install AT-SPI trial services`, `Trial native X11 and Wayland AT-SPI events` and the artifact upload after it. | Service installation, one client executable in the shared build, the report fixture, ten isolated cases and the upload. |
+| [#169](https://github.com/isoduo/Isoduo/issues/169) focus, layout and shutdown trial | Linux desktop clang and gcc: `Trial Linux focus, layout and shutdown` and the artifact upload after it. | 40 serial session startups and probes, and the upload. |
+| [#170](https://github.com/isoduo/Isoduo/issues/170) renderer session trial | Linux desktop clang and gcc: `Verify renderer trial reporting controls`, `Trial isolated Linux renderer sessions`, `Upload renderer session trial verdicts`. | The report fixture, 26 desktop launches and the upload. |
+| [#171](https://github.com/isoduo/Isoduo/issues/171) default settings trial | Windows default settings trial, `default-settings-trial`: every step. `result.json` in its artifact gives the trial's elapsed time. | A runner of its own: checkout, toolchain setup, configure, build, Mesa installation, the two-appearance trial and upload. |
+| [#172](https://github.com/isoduo/Isoduo/issues/172) demo interaction trial | Windows demo interaction trial, `demo-interaction`: every step. `demo-interaction-evidence.json` in its artifact gives the elapsed test time. | A runner of its own: checkout, toolchain setup, configure, build, Mesa installation, the first attempts and upload. |
+| [#173](https://github.com/isoduo/Isoduo/issues/173) pointer trial | Windows pointer trial, `pointer`: every step. `pointer-trial-metadata.txt` in its artifact gives `runner_duration_seconds` from the timing start to the end of the trial. | A runner of its own: checkout, toolchain setup, configure, build, Mesa installation, geometry checks, the six cases and upload. |
+| [#174](https://github.com/isoduo/Isoduo/issues/174) Axe.Windows trial | Axe.Windows trial, `axe`: every step. Windows native and rendering / Release: `axe_windows_*` fixtures in `Run rendering and remaining desktop tests`. | A runner of its own for the 26 scans, including download, build and upload, plus the fixtures in Render. |
+| [#175](https://github.com/isoduo/Isoduo/issues/175) PR03 and PR04 | Windows native and rendering / Release: the `host_pr0*` tests in `Run Windows native and UI Automation tests`, `Capture PR04 V01 gallery (trial)`, `Verify PR04 gallery using workflow-relative paths`, `Save PR04 gallery for owner review`, `Check PR03 on the disposable runner profile (trial)`. | The ordinary tests, gallery capture, verification and upload, and the font trial on the shared Release build. |
+| [#176](https://github.com/isoduo/Isoduo/issues/176) animation and reduced motion | Windows native and rendering / Release: `host_native` in `Run Windows native and UI Automation tests`; `drawing_area.motion_changes`, `drawing_frames_*` and `drawing_area_*` in `Run rendering and remaining desktop tests`. | The times of those tests on the shared Release build. No step or job of their own. |
+| [#177](https://github.com/isoduo/Isoduo/issues/177) DG03 diagnostic output | Windows native and rendering / Release: `Trial the Windows diagnostic output (DG03)` and `Keep the diagnostic output trial result`. Rendering and Vulkan validation / Windows Debug: `Build the diagnostic output trial` and the trial and result steps of the same names. | The trial target (inside `Build Release` for Release), the capture and observer checks in both configurations and two uploads. |
 
 ## Release candidates only
 
