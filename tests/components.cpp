@@ -1923,6 +1923,329 @@ void confirmationTextEditingParity(bool rich) {
     verify(false, u"semantic");
 }
 
+// One UI with a clean Apply and an eligible field, and everything a registration can be refused for.
+struct RegistrationFixture {
+    std::unique_ptr<Ui> owner = test::createUi();
+    std::unique_ptr<Ui> other = test::createUi();
+    TextFieldHandle good = connected(*owner, "good"), bad = connected(*owner, "bad");
+    ButtonHandle apply = test::requireValue(owner->addButton({.id = "apply"}));
+    ButtonHandle spare = test::requireValue(owner->addButton({.id = "spare"}));
+    int submissions = 0;
+    static TextFieldHandle connected(Ui& ui, std::string id) {
+        auto field = test::requireValue(ui.addTextField({.id = std::move(id)}));
+        check(bool(field.connectSource({[] { return std::u16string(u"source"); }, test::ignoreNotifications})),
+              "Connect a fixture source");
+        return field;
+    }
+    std::function<ConfirmationResult(const std::vector<ConfirmFieldChange>&)> submit() {
+        return [this](const auto& changes) {
+            ++submissions;
+            check(changes.size() == 1 && std::get<Change<TextFieldHandle>>(changes.front()).field == good,
+                  "The later group holds only its own member");
+            return ConfirmationResult{};
+        };
+    }
+    // A refused registration left no button action and no write timing, and a correct one still works.
+    void verifyNothingBound() {
+        check(apply.invoke().status == Status::notSupported, "The refused registration bound no action");
+        check(good.setValue(u"unwired").status == Status::invalidValue, "The refused registration gave no write timing");
+        check(bool(owner->connectConfirmation(apply, {good}, submit())), "A correct registration follows");
+        check(bool(good.setValue(u"draft")) && bool(apply.invoke()) && submissions == 1, "The correct group submits");
+    }
+};
+
+void confirmationRegistrationRefusesEachPrecondition() {
+    constexpr const char* arguments = "Provide a live button from this UI, at least one field and a submit callback";
+    constexpr const char* members = "Confirmation fields must be distinct, connected and ungrouped";
+    constexpr const char* bound = "Confirmation button already has an action";
+    struct Row {
+        const char* what;
+        const char* diagnostic;  // nullptr: the refusal is a lifetime answer without a diagnostic
+        Result (*request)(RegistrationFixture&);
+        Status status = Status::invalidValue;
+    };
+    const Row rows[] = {
+        {"missing callback", arguments, [](RegistrationFixture& f) { return f.owner->connectConfirmation(f.apply, {f.good}, {}); }},
+        {"empty group", arguments, [](RegistrationFixture& f) { return f.owner->connectConfirmation(f.apply, {}, f.submit()); }},
+        {"duplicate field", members,
+         [](RegistrationFixture& f) { return f.owner->connectConfirmation(f.apply, {f.good, f.good}, f.submit()); }},
+        {"expired field", members, [](RegistrationFixture& f) {
+             check(bool(f.bad.remove()), "Expire the field");
+             return f.owner->connectConfirmation(f.apply, {f.good, f.bad}, f.submit());
+         }},
+        {"field with a standalone write", members, [](RegistrationFixture& f) {
+             check(bool(f.bad.connectImmediate([](const auto&) { return Result{}; })), "Connect a standalone write");
+             return f.owner->connectConfirmation(f.apply, {f.good, f.bad}, f.submit());
+         }},
+        {"field being written", members, [](RegistrationFixture& f) {
+             std::optional<Result> answer;
+             check(bool(f.bad.connectImmediate([&](const auto&) {
+                 answer = f.owner->connectConfirmation(f.apply, {f.good, f.bad}, f.submit());
+                 return Result{};
+             })), "Connect the writer that registers");
+             check(bool(f.bad.setValue(u"pending")) && answer, "Register while the write runs");
+             return *answer;
+         }},
+        {"unconnected field", members, [](RegistrationFixture& f) {
+             const auto unconnected = test::requireValue(f.owner->addTextField({.id = "unconnected"}));
+             return f.owner->connectConfirmation(f.apply, {f.good, unconnected}, f.submit());
+         }},
+        {"field of another UI", members, [](RegistrationFixture& f) {
+             const auto foreign = RegistrationFixture::connected(*f.other, "bad");
+             return f.owner->connectConfirmation(f.apply, {f.good, foreign}, f.submit());
+         }},
+        {"removed button", arguments, [](RegistrationFixture& f) {
+             check(bool(f.spare.remove()), "Expire the button");
+             return f.owner->connectConfirmation(f.spare, {f.good}, f.submit());
+         }},
+        {"button of another UI", arguments, [](RegistrationFixture& f) {
+             const auto foreign = test::requireValue(f.other->addButton({.id = "apply"}));
+             const auto result = f.owner->connectConfirmation(foreign, {f.good}, f.submit());
+             check(foreign.invoke().status == Status::notSupported, "The foreign button stays unbound");
+             return result;
+         }},
+        {"button with an action", bound, [](RegistrationFixture& f) {
+             int calls = 0;
+             check(bool(f.spare.bind([&] { ++calls; return Result{}; })), "Bind the button");
+             const auto result = f.owner->connectConfirmation(f.spare, {f.good}, f.submit());
+             check(bool(f.spare.invoke()) && calls == 1 && f.submissions == 0, "The bound action stays");
+             return result;
+         }},
+        {"button of another group", bound, [](RegistrationFixture& f) {
+             int first = 0;
+             check(bool(f.owner->connectConfirmation(f.spare, {f.bad}, [&](const auto&) {
+                 ++first;
+                 return ConfirmationResult{};
+             })), "Bind the button to a first group");
+             const auto result = f.owner->connectConfirmation(f.spare, {f.good}, f.submit());
+             check(bool(f.spare.invoke()) && first == 1 && f.submissions == 0, "The first group stays");
+             return result;
+         }},
+    };
+    for (const auto& row : rows) {
+        SCOPED_TRACE(row.what);
+        RegistrationFixture f;
+        const auto before = f.owner->diagnostics().size();
+        check(row.request(f).status == row.status, "The registration is refused");
+        const auto diagnostics = f.owner->diagnostics();
+        check(diagnostics.size() == before + 1 &&
+              diagnostics.back() == std::string("Isoduo usageError Ui::connectConfirmation: ") + row.diagnostic,
+              "The refusal reports its existing diagnostic");
+        f.verifyNothingBound();
+    }
+}
+
+// The semantic capture runs application reads between the first check of a registration and the change.
+void confirmationRegistrationRechecksAfterTheCapture() {
+    struct Row {
+        const char* what;
+        Status status;
+        void (*change)(RegistrationFixture&);
+    };
+    const Row rows[] = {
+        {"a member is removed", Status::invalidValue,
+         [](RegistrationFixture& f) { check(bool(f.bad.remove()), "Remove the member during the capture"); }},
+        {"a member gains a standalone write", Status::invalidValue, [](RegistrationFixture& f) {
+             check(bool(f.bad.connectImmediate([](const auto&) { return Result{}; })), "Connect during the capture");
+         }},
+        {"the button gains an action", Status::invalidValue,
+         [](RegistrationFixture& f) { check(bool(f.apply.bind([] { return Result{}; })), "Bind during the capture"); }},
+        {"the button is removed", Status::notFound,
+         [](RegistrationFixture& f) { check(bool(f.apply.remove()), "Remove the button during the capture"); }},
+    };
+    for (const auto& row : rows) {
+        SCOPED_TRACE(row.what);
+        RegistrationFixture f;
+        const auto reader = test::requireValue(f.owner->addLabel({.id = "reader"}));
+        bool armed = false;
+        check(bool(reader.connectSource([&] {
+            if (std::exchange(armed, false)) row.change(f);
+            return std::u16string(u"read");
+        })), "Connect the reader");
+        auto subscription = test::requireValue(f.owner->semantics().subscribe([](const SemanticEvent&) {}));
+        armed = true;
+        check(f.owner->connectConfirmation(f.apply, {f.good, f.bad}, f.submit()).status == row.status && !armed,
+              "The registration is checked again after the capture");
+        check(f.good.setValue(u"unwired").status == Status::invalidValue, "The refused registration gave no write timing");
+        if (row.what == std::string_view("the button gains an action"))
+            check(bool(f.apply.invoke()) && f.submissions == 0, "Only the action the reader bound runs");
+        if (!f.apply.describe() || f.apply.invoke().status == Status::ok)
+            f.apply = test::requireValue(f.owner->addButton({.id = "next"}));
+        f.verifyNothingBound();
+    }
+}
+
+// What one field kind offers through its handle and through the semantic tree. `first` and `second` edit to different
+// values; `value` reads the draft as a number.
+struct ParityField {
+    Verb verb;
+    NodeRef node;
+    std::function<std::vector<Verb>()> typedVerbs;
+    std::function<Result()> typed;
+    std::function<Result(SemanticTree&)> semantic;
+    std::function<int()> value;
+};
+
+void confirmationEditingParity(Ui& ui, const ConfirmField& member, const ParityField& field, int initial, int typed,
+                               int semantic) {
+    auto button = test::requireValue(ui.addButton({.id = "apply"}));
+    auto tree = ui.semantics();
+    int draft = initial;
+    const auto verify = [&](bool grouped) {
+        const auto expected = grouped ? Status::ok : Status::invalidValue;
+        const auto typedVerbs = field.typedVerbs();
+        const auto node = test::requireValue(tree.get(field.node));
+        check((std::ranges::find(typedVerbs, field.verb) != typedVerbs.end()) == grouped, "Typed availability follows membership");
+        check(has(node.verbs, field.verb) == grouped, "Semantic availability follows membership");
+        check(field.typed().status == expected, "Typed admission follows membership");
+        if (grouped) draft = typed;
+        check(field.value() == draft, "Typed edit draft");
+        check(field.semantic(tree).status == expected, "Semantic admission follows membership");
+        if (grouped) draft = semantic;
+        check(field.value() == draft, "Semantic edit draft");
+    };
+    verify(false);
+    check(bool(ui.connectConfirmation(button, {member}, [](const auto&) { return ConfirmationResult{}; })),
+          "Connect the confirmation group");
+    verify(true);
+    check(bool(button.remove()), "Dissolve the confirmation group");
+    verify(false);
+}
+
+const std::vector<OptionItem> parityOptions{{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}};
+int optionNumber(const std::optional<OptionValue>& value) { return value ? value->id.at(0) - 'a' : -1; }
+std::optional<OptionValue> firstOption() { return OptionValue{"a"}; }
+
+void confirmationParityForEveryOtherFieldKind() {
+    {
+        SCOPED_TRACE("checkbox");
+        auto ui = test::createUi();
+        const auto field = test::requireValue(ui->addCheckbox({.id = "field"}));
+        check(bool(field.connectSource({[] { return false; }, test::ignoreNotifications})), "Connect checkbox");
+        confirmationEditingParity(*ui, field, {Verb::toggle, {"field"},
+            [&] { return test::requireValue(field.describe()).verbs; },
+            [&] { return field.toggle(); },
+            [](SemanticTree& tree) { return tree.perform({"field"}, Verb::toggle); },
+            [&] { return int(test::requireValue(field.draft())); }}, 0, 1, 0);
+    }
+    {
+        SCOPED_TRACE("radio group");
+        auto ui = test::createUi();
+        const auto field = test::requireValue(ui->addRadioGroup({.id = "field"}, parityOptions));
+        check(bool(field.connectSource({firstOption, test::ignoreNotifications})), "Connect radio group");
+        // Selection is a verb of an option, which the typed snapshot lists only as an item of the group.
+        const auto optionVerbs = [&] {
+            check(test::requireValue(field.describe()).items.size() == 3, "The typed snapshot lists the options");
+            return test::requireValue(ui->semantics().get({"field", OptionValue{"b"}})).verbs;
+        };
+        confirmationEditingParity(*ui, field, {Verb::select, {"field", OptionValue{"c"}}, optionVerbs,
+            [&] { return field.select({"b"}); },
+            [](SemanticTree& tree) { return tree.perform({"field", OptionValue{"c"}}, Verb::select); },
+            [&] { return optionNumber(test::requireValue(field.draft())); }}, 0, 1, 2);
+    }
+    {
+        SCOPED_TRACE("slider");
+        auto ui = test::createUi();
+        const auto field = test::requireValue(ui->addSlider({.id = "field"}, {0, 10, 1}));
+        check(bool(field.connectSource({[] { return 1; }, test::ignoreNotifications})), "Connect slider");
+        confirmationEditingParity(*ui, field, {Verb::setValue, {"field"},
+            [&] { return test::requireValue(field.describe()).verbs; },
+            [&] { return field.setValue(3); },
+            [](SemanticTree& tree) { return tree.perform({"field"}, Verb::setValue, 7); },
+            [&] { return test::requireValue(field.draft()); }}, 1, 3, 7);
+    }
+    for (const bool popup : {false, true}) {
+        SCOPED_TRACE(popup ? "dropdown popup" : "dropdown selection");
+        auto ui = test::createUi();
+        const auto field = test::requireValue(ui->addDropdown({.id = "field"}, parityOptions));
+        check(bool(field.connectSource({firstOption, test::ignoreNotifications})), "Connect dropdown");
+        const auto verbs = [&] { return test::requireValue(field.describe()).verbs; };
+        const auto value = [&] { return optionNumber(test::requireValue(field.draft())); };
+        if (!popup) {
+            // As with the radio group, selection is listed on the option's node; the group node offers open.
+            confirmationEditingParity(*ui, field, {Verb::select, {"field", OptionValue{"c"}},
+                [&] { return test::requireValue(ui->semantics().get({"field", OptionValue{"b"}})).verbs; },
+                [&] { return field.select({"b"}); },
+                [](SemanticTree& tree) { return tree.perform({"field", OptionValue{"c"}}, Verb::select); },
+                value}, 0, 1, 2);
+        } else {
+            const auto closing = [&](Result opened) {
+                if (opened) check(bool(field.cancel()), "Close the popup again");
+                return opened;
+            };
+            confirmationEditingParity(*ui, field, {Verb::open, {"field"}, verbs,
+                [&] { return closing(field.open()); },
+                [&](SemanticTree& tree) { return closing(tree.perform({"field"}, Verb::open)); },
+                value}, 0, 0, 0);
+        }
+    }
+}
+
+// Tab from `order.front()` visits `order` and wraps; Shift+Tab visits it backwards.
+void checkTabOrder(Ui& ui, const std::vector<Id>& order) {
+    auto& host = detail::access(ui);
+    check(bool(host.focus(order.front())), "Focus the first component");
+    for (std::size_t i = 1; i <= order.size(); ++i) {
+        check(bool(host.keyDown(press(Key::tab))), "Tab moves");
+        check(host.focused() == order[i % order.size()], "Tab follows declaration order over visible components");
+    }
+    for (std::size_t i = order.size(); i-- > 0;) {
+        check(bool(host.keyDown(press(Key::tab, true))), "Shift+Tab moves");
+        check(host.focused() == order[i], "Shift+Tab walks the same order backwards");
+    }
+}
+
+void tabOrderAndLabelsFollowInsertionAndRemoval() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    // Declaration order differs from identifier order.
+    const auto first = test::requireValue(ui.addButton({.id = "d"}));
+    test::requireValue(ui.addLabel({.id = "b.label", .value = u"Name", .target = "b", .labelKind = LabelKind::name}));
+    auto box = test::requireValue(ui.addCheckbox({.id = "b", .label = u"Fallback"}));
+    const auto last = test::requireValue(ui.addButton({.id = "a"}));
+    const auto described = [&] { return test::requireValue(box.describe()); };
+    checkTabOrder(ui, {"d", "b", "a"});
+
+    test::requireValue(ui.addLabel({.id = "b.help", .value = u"Help", .target = "b", .labelKind = LabelKind::description}));
+    check(described().labels == std::vector<Id>{"b.label", "b.help"} && described().name == u"Name" &&
+          described().description == u"Help", "An inserted label joins after the earlier one");
+    test::requireValue(ui.addButton({.id = "c"}));
+    checkTabOrder(ui, {"d", "b", "a", "c"});
+
+    check(bool(box.remove()), "Remove from the middle of the order");
+    checkTabOrder(ui, {"d", "a", "c"});
+    box = test::requireValue(ui.addCheckbox({.id = "b", .label = u"Fallback"}));
+    checkTabOrder(ui, {"d", "a", "c", "b"});
+    check(described().labels == std::vector<Id>{"b.label", "b.help"} && described().name == u"Name",
+          "A component inserted again takes its labels in their order");
+
+    check(detail::access(ui).focus("b.label").status == Status::notSupported, "A label takes no focus");
+    const auto tabs = test::requireValue(ui.addTabs({.id = "tabs"},
+        {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}}));
+    const auto paged = test::requireValue(ui.addButton({.id = "paged"}));
+    const auto after = test::requireValue(ui.addButton({.id = "after"}));
+    check(bool(tabs.addMember({"two"}, paged)), "Put a button on the hidden page");
+    checkTabOrder(ui, {"d", "a", "c", "b", "tabs", "after"});
+    check(bool(tabs.activate({"two"})), "Show the page");
+    checkTabOrder(ui, {"d", "a", "c", "b", "tabs", "paged", "after"});
+    check(bool(first.remove()) && bool(last.enable(false)), "Remove the first and disable another");
+    checkTabOrder(ui, {"c", "b", "tabs", "paged", "after"});
+}
+
+void removingNameLabelFallsBack() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto name = test::requireValue(ui.addLabel({.id = "z", .value = u"Name", .target = "box", .labelKind = LabelKind::name}));
+    const auto box = test::requireValue(ui.addCheckbox({.id = "box", .label = u"Fallback"}));
+    test::requireValue(ui.addLabel({.id = "y", .value = u"Help", .target = "box", .labelKind = LabelKind::description}));
+    check(bool(name.remove()), "Remove the name label");
+    auto described = test::requireValue(box.describe());
+    check(described.labels == std::vector<Id>{"y"} && described.name == u"Fallback", "The fallback name returns");
+    test::requireValue(ui.addLabel({.id = "x", .value = u"New", .target = "box", .labelKind = LabelKind::name}));
+    described = test::requireValue(box.describe());
+    check(described.labels == std::vector<Id>{"y", "x"} && described.name == u"New", "A later label is listed last");
+}
+
 void repeatedRemovalReclaimsComponentStorage() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto tabs = ui.addTabs({.id = "tabs"}, {{{"page"}, u"Page", true, {}}}).value.value();
@@ -2247,6 +2570,13 @@ TEST(components, standaloneEditSessionPreeditReplacesAReverseSelection) { standa
 TEST(components, publicValidationAndPasteNormalizationAgree) { publicValidationAndPasteNormalizationAgree(); }
 TEST(components, ownerHearsFocusMovesAndSemanticsListActions) { ownerHearsFocusMovesAndSemanticsListActions(); }
 TEST(components, confirmationMembershipControlsTextEditing) { confirmationMembershipControlsTextEditing(); }
+TEST(components, confirmationRegistrationRefusesEachPrecondition) { confirmationRegistrationRefusesEachPrecondition(); }
+TEST(components, confirmationRegistrationRechecksAfterTheCapture) { confirmationRegistrationRechecksAfterTheCapture(); }
+TEST(components, confirmationParityForEveryOtherFieldKind) { confirmationParityForEveryOtherFieldKind(); }
+TEST(components, tabOrderAndLabelsFollowInsertionAndRemoval) {
+    tabOrderAndLabelsFollowInsertionAndRemoval();
+    removingNameLabelFallsBack();
+}
 TEST(components, plainConfirmationTextEditingParity) { confirmationTextEditingParity(false); }
 TEST(components, richConfirmationTextEditingParity) { confirmationTextEditingParity(true); }
 }
