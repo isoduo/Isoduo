@@ -161,12 +161,12 @@ CTest `linux_x11_events` checks how the X11 window translates native events. It 
 ctest --test-dir build/linux-clang-release --no-tests=error --verbose -R '^linux_x11_events$'
 ```
 
-CTest `wayland_window` checks how the Wayland window handles keyboard, pointer, seat, shell, surface, output, scale,
-frame and registry events. The test serves the protocol from inside its own process, so it needs no compositor and
-skips nothing. It does not show how a real compositor behaves.
+The CTest cases under `wayland_window.` check how the Wayland window handles keyboard, pointer, seat, shell, surface,
+output, scale, frame and registry events. They serve the protocol from inside their own process, so they need no
+compositor and skip nothing. They do not show how a real compositor behaves.
 
 ```sh
-ctest --test-dir build/linux-clang-release --no-tests=error --verbose -R '^wayland_window$'
+ctest --test-dir build/linux-clang-release --no-tests=error --verbose -R '^wayland_window[.]'
 ```
 
 CTest `linux_x11_clipboard_events` and `wayland_clipboard_events` check reading, supplying and losing the clipboard
