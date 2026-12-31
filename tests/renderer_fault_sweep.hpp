@@ -10,8 +10,10 @@
 #include "utf.hpp"
 #include <glcorearb.h>
 #include <vulkan/vulkan_core.h>
+#include <chrono>
 #include <cstdlib>
 #include <initializer_list>
+#include <thread>
 #include <tuple>
 
 namespace test::rendererFaultSweep {
@@ -721,13 +723,14 @@ inline void vulkan(Sweep& sweep, DesktopConfig config, const RendererCapabilitie
                 const auto window = *desktop.nativeWindow();
                 auto* display = static_cast<Display*>(window.display);
                 XResizeWindow(display, window.windowId, 451, 319);
-                XSync(display, False);
-                // The window reads one event per pass, so put the new size first for the next draw to see it.
+                // A window manager applies the size later. Put its notice first so that the next draw sees it.
                 XEvent event{};
-                do {
-                    check(XCheckTypedWindowEvent(display, window.windowId, ConfigureNotify, &event) == True,
-                          "The X server reports the resize");
-                } while (event.xconfigure.width != 451);
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (!XCheckTypedWindowEvent(display, window.windowId, ConfigureNotify, &event) ||
+                       event.xconfigure.width != 451) {
+                    check(std::chrono::steady_clock::now() < deadline, "The X server reports the resize");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
                 XPutBackEvent(display, &event);
             });
         });
