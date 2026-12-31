@@ -348,7 +348,8 @@ inline void frame(DesktopConfig config, const FrameFault& fault, bool handled) {
 enum class PaintInjection { atCreate, beforeRun, afterFirstPaint };
 
 inline void paints(DesktopConfig config, const Inject& inject, const VerifyPaint& verify,
-                   PaintInjection when = PaintInjection::atCreate) {
+                   PaintInjection when = PaintInjection::atCreate,
+                   const std::function<void(Desktop&)>& afterInjection = {}) {
     Fixture fixture;
     if (when == PaintInjection::atCreate) inject(fixture.hooks);
     int callbacks = 0, painted = 0;
@@ -374,7 +375,10 @@ inline void paints(DesktopConfig config, const Inject& inject, const VerifyPaint
     observePaint(desktop, [&] {
         ++painted;
         if (when == PaintInjection::afterFirstPaint && painted <= warmupPaints) {
-            if (painted == warmupPaints) inject(fixture.hooks);
+            if (painted == warmupPaints) {
+                inject(fixture.hooks);
+                if (afterInjection) afterInjection(desktop);
+            }
             warmup = fixture.label.setWritingMode(painted == 1 ? WritingMode::vertical : WritingMode::horizontal);
             if (!warmup) desktop.close();
             return;
@@ -698,15 +702,36 @@ inline void vulkan(Sweep& sweep, DesktopConfig config, const RendererCapabilitie
             check(hooks.compositeAlphaMask != 0, "An allocated swapchain replaces the deferred one");
         });
     });
+    const Inject zeroExtentAfterOutOfDate = [](auto& hooks) {
+        hooks.acquireResultAtFrame = {hooks.vulkanDrawAttempts + 1, VK_ERROR_OUT_OF_DATE_KHR};
+        hooks.zeroSurfaceExtentOnce = true;
+    };
+    const VerifyPaint consumedByThePaintPath = [](const auto&, const auto&, const auto& hooks) {
+        check(hooks.acquireResultAtFrame.frame == 0 && !hooks.zeroSurfaceExtentOnce,
+              "The out-of-date swapchain encounters zero extent on the paint path");
+    };
     sweep.row("zeroSurfaceExtentOnce", "run / paint / post / close", [&] {
-        paints(config, [](auto& hooks) {
-            hooks.acquireResultAtFrame = {hooks.vulkanDrawAttempts + 1, VK_ERROR_OUT_OF_DATE_KHR};
-            hooks.zeroSurfaceExtentOnce = true;
-        }, [](const auto&, const auto&, const auto& hooks) {
-            check(hooks.acquireResultAtFrame.frame == 0 && !hooks.zeroSurfaceExtentOnce,
-                  "The out-of-date swapchain encounters zero extent on the paint path");
-        }, PaintInjection::afterFirstPaint);
+        paints(config, zeroExtentAfterOutOfDate, consumedByThePaintPath, PaintInjection::afterFirstPaint);
     });
+#ifndef _WIN32
+    if (config.backend == DesktopBackendKind::x11)
+        sweep.row("zeroSurfaceExtentOnce after a resize", "run / paint / post / close", [&] {
+            paints(config, zeroExtentAfterOutOfDate, consumedByThePaintPath, PaintInjection::afterFirstPaint,
+                   [](Desktop& desktop) {
+                const auto window = *desktop.nativeWindow();
+                auto* display = static_cast<Display*>(window.display);
+                XResizeWindow(display, window.windowId, 451, 319);
+                XSync(display, False);
+                // The window reads one event per pass, so put the new size first for the next draw to see it.
+                XEvent event{};
+                do {
+                    check(XCheckTypedWindowEvent(display, window.windowId, ConfigureNotify, &event) == True,
+                          "The X server reports the resize");
+                } while (event.xconfigure.width != 451);
+                XPutBackEvent(display, &event);
+            });
+        });
+#endif
     auto hasDiagnostic = [](const auto& events, std::string_view code) {
         return std::any_of(events.begin(), events.end(), [&](const auto& event) { return event.code == code; });
     };

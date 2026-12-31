@@ -181,7 +181,9 @@ class SurfaceRenderer final : public Renderer {
                                                                         : d_.createPipeline(d_.selected.format.format);
         if (hooks) getCaps_ = [real=getCaps_,hooks](auto physical, auto surface, auto* caps) {
             auto result = real(physical, surface, caps);
-            if (result == VK_SUCCESS && std::exchange(hooks->zeroSurfaceExtentOnce, false)) caps->currentExtent = {};
+            // A pending acquire fault comes first: a resize can rebuild the swapchain before that acquire runs.
+            if (result == VK_SUCCESS && !hooks->acquireResultAtFrame.frame &&
+                std::exchange(hooks->zeroSurfaceExtentOnce, false)) caps->currentExtent = {};
             return result;
         };
         if (initial.width && initial.height)
