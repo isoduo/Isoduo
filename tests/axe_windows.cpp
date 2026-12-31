@@ -103,7 +103,7 @@ std::string state(const Process& app, const Search& target, bool settings, unsig
 }
 
 void scan(const fs::path& host, const fs::path& axe, const fs::path& folder,
-          const std::string& appearance, bool settings, unsigned step, std::ostream& rows) {
+          const std::string& appearance, bool settings, unsigned step, bool firstStart, std::ostream& rows) {
     std::string key = appearance + (settings ? "-demo-" : "-showcase-") +
                       (settings ? demo[step] : showcase[step]);
     std::cout << "Scanning " << key << std::endl;
@@ -117,8 +117,8 @@ void scan(const fs::path& host, const fs::path& axe, const fs::path& folder,
         return;
     }
     Search target{app.info.dwProcessId};
-    // The first host on a fresh machine also waits for cold disk and driver caches.
-    constexpr ULONGLONG windowTimeoutMs = 60000;
+    // The first start of a host can also wait for cold disk and driver caches.
+    const ULONGLONG windowTimeoutMs = firstStart ? 60000 : 10000;
     while (!target.window && GetTickCount64() - start < windowTimeoutMs) {
         if (WaitForSingleObject(app.info.hProcess, 100) != WAIT_TIMEOUT) break;
         EnumWindows(findWindow, reinterpret_cast<LPARAM>(&target));
@@ -183,8 +183,9 @@ int wmain(int argc, wchar_t** argv) {
     const fs::path folder(argv[4]);
     std::ofstream rows(folder / "scans.txt");
     for (const std::string appearance : {"web", "material"}) {
-        for (unsigned i = 0; i < std::size(showcase); ++i) scan(argv[1], argv[3], folder, appearance, false, i, rows);
-        for (unsigned i = 0; i < std::size(demo); ++i) scan(argv[2], argv[3], folder, appearance, true, i, rows);
+        const bool first = appearance == "web";
+        for (unsigned i = 0; i < std::size(showcase); ++i) scan(argv[1], argv[3], folder, appearance, false, i, first && i == 0, rows);
+        for (unsigned i = 0; i < std::size(demo); ++i) scan(argv[2], argv[3], folder, appearance, true, i, first && i == 0, rows);
     }
     rows.close();
     return rows ? 0 : 1; // CTest checks the complete transcript and CLI artifacts.
