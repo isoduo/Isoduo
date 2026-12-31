@@ -31,7 +31,7 @@ file(SHA256 "${scene}/RobotoMono-Regular.ttf" font_hash)
 if(NOT font_hash STREQUAL "af0bff7599c3df3831755c16e39b3c496df74b8c8d8a1161b14dc8461be17cb4")
   message(FATAL_ERROR "The reference scene font differs from its pinned source")
 endif()
-foreach(mode same shift resize focus missing corrupt)
+foreach(mode same shift resize focus missing corrupt candidate)
   add_test(NAME headless_golden_${mode}
     COMMAND "${CMAKE_COMMAND}" "-DCONSUMER=$<TARGET_FILE:headless_golden>"
       "-DMODE=${mode}" "-DSCENE=${scene}" "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/golden/${mode}"

@@ -20,7 +20,9 @@ To create a candidate, explicitly run the built
 Review the expected, actual and difference PNGs alongside the candidate before
 replacing `save.png`. The comparison writes to a fresh output subdirectory on
 mismatch. Magenta marks each differing pixel, including text and focus, with
-black indicating unchanged pixels.
+black indicating unchanged pixels. The `headless_golden_candidate` CTest case
+checks this update operation in the build directory and requires the committed
+reference files to stay unchanged.
 
 ## Component showcase and settings form
 
