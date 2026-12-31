@@ -72,7 +72,7 @@ now uses the existing Clang and GCC Release desktop builds. After building,
 run `cmake -DPRESET=linux-clang-release -P cmake/ci/TestLinuxDisplayIndependent.cmake`
 and repeat with `linux-gcc-release`. It checks the configured inventory, clears
 display and session connections, isolates settings and temp files, and requires
-one distinct JUnit pass per compiler for each name, across 12 test groups, in
+one distinct JUnit pass per compiler for each name, across 13 test groups, in
 the [reviewed case list](../cmake/ci/LinuxDisplayIndependentCases.cmake).
 The registered font fixture still supplies the test catalog.
 
@@ -97,6 +97,7 @@ show this cost. Keep all repeats open pending matching evidence and review.
 | `host_session` | A fake window drives arrangement, focus, scrolling, IME editing, timers and renderer failure through one session. | Replaying the same scripted session calls | Keep the native window, input method and renderer checks below. |
 | `host_session_frame` | Frame requests share a time sample, pause while hidden and discard unfinished work on stop or renderer rebuild. | Replaying the scripted frame sequence | Observe pacing, hide and restore under each compositor. |
 | `host_session_pointer` | Scripted presses, drags, popups and menus act on the frame the user saw, including close and cancel during an event. | Replaying the scripted pointer sequence | Exercise real pointer input on each desktop. |
+| `host_session_scrolling` | Scripted wheels, thumbs and focus moves scroll the page, lists, dropdowns, menus and dialogs, and clipped drawing requests wait. | Replaying the scripted scroll sequence | Exercise real wheel and touchpad scrolling on each desktop. |
 
 ### Frame preparation scenarios
 

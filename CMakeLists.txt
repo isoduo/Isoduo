@@ -979,3 +979,18 @@ if(ISODUO_LLVM_COVERAGE)
     "-DCLANG=${CMAKE_CXX_COMPILER}"
     -P "${PROJECT_SOURCE_DIR}/cmake/ci/TestLLVMCoverageDriver.cmake")
 endif()
+
+# Keep this after every registration. Tests which open a window share one desktop
+# and never overlap. window_test_isolation checks the result, including the
+# discovered suites, which set RUN_SERIAL where they are registered.
+if(ISODUO_BUILD_TESTS AND ISODUO_BUILD_DESKTOP)
+  add_test(NAME window_test_isolation COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+    "-DCONFIG=$<CONFIG>" -P "${PROJECT_SOURCE_DIR}/tests/window_test_isolation.cmake")
+  get_property(registered DIRECTORY PROPERTY TESTS)
+  foreach(name IN LISTS registered)
+    if(name MATCHES "^(about_executable_|demo_(keyboard|settings|render_compare|vulkan_smoke|trial_)|desktop_|drawing_|host_native$|hover_native|md[1-5]_|pointer_(geometry|trial)_(web|material)_|presentation_|render_compare|renderer_|retained_item_painting$|sequential_|settings_close_host$|uia_|vulkan_(default_frame|startup|no_driver)$)"
+        AND NOT name MATCHES "^(uia_outcome_table$|desktop_atspi_(after_free|destroyed_in_))")
+      set_tests_properties(${name} PROPERTIES RUN_SERIAL TRUE)
+    endif()
+  endforeach()
+endif()

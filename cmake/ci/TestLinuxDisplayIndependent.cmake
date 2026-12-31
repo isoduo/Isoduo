@@ -22,7 +22,11 @@ require_linux_desktop_build("${BUILD_DIR}" "${PRESET}")
 
 linux_display_independent_checks(expected)
 list(JOIN expected "|" names)
-set(ctest "${CMAKE_CTEST_COMMAND}" --test-dir "${BUILD_DIR}" -R "^(${names})([.][A-Za-z][A-Za-z0-9_]*([.][A-Za-z][A-Za-z0-9_]*)?)?$")
+set(tests "^(${names})([.][A-Za-z][A-Za-z0-9_]*([.][A-Za-z][A-Za-z0-9_]*)?)?$")
+set(ctest "${CMAKE_CTEST_COMMAND}" --test-dir "${BUILD_DIR}" -R "${tests}")
+if(NOT DEFINED REPORT_DIR)
+  set(REPORT_DIR "${BUILD_DIR}/display-independent-report")
+endif()
 execute_process(COMMAND ${ctest} --show-only=json-v1
   OUTPUT_VARIABLE inventory COMMAND_ERROR_IS_FATAL ANY)
 string(JSON count LENGTH "${inventory}" tests)
@@ -58,10 +62,12 @@ foreach(key IN ITEMS DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET XDG_RUNTIME_DIR DBUS
     XDG_CACHE_HOME XDG_DATA_HOME FONTCONFIG_FILE FONTCONFIG_PATH)
   unset(ENV{${key}})
 endforeach()
-set(junit "${BUILD_DIR}/display-independent.xml")
-file(REMOVE "${junit}")
-execute_process(COMMAND ${ctest} --no-tests=error --verbose --timeout 60
-  --output-junit "${junit}" RESULT_VARIABLE result)
+# The shared report publishes first.xml and the job summary. A skip stays a
+# failure here, and nothing runs a second time.
+set(junit "${REPORT_DIR}/first.xml")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DBUILD_DIR=${BUILD_DIR}" "-DREPORT_DIR=${REPORT_DIR}"
+  "-DCONFIGURATION=${PRESET}" -DGROUP=display-independent "-DTESTS=${tests}" -DTIMEOUT=60 -DRETRY=OFF
+  -P "${CMAKE_CURRENT_LIST_DIR}/RunCTestReport.cmake" RESULT_VARIABLE result)
 file(REMOVE_RECURSE "${profile}")
 
 # CTest exits successfully for a skipped or disabled test. Read only this

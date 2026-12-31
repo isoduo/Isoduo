@@ -33,7 +33,7 @@ if(EXISTS "${build}/source-revision.txt")
 endif()
 if(revision STREQUAL "$ENV{GITHUB_SHA}")
   set(ENV{ISODUO_DISPOSABLE_WINDOWS_PROFILE} "$ENV{USERPROFILE}")
-  execute_process(COMMAND "${CMAKE_CTEST_COMMAND}" --test-dir "${build}" --parallel 1
+  execute_process(COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${build}" --parallel 1
     --no-tests=error --output-on-failure -R "^demo_settings_default_profile$"
     --output-junit "${evidence}/ctest.xml" RESULT_VARIABLE exit_code)
   if(EXISTS "${evidence}/ctest.xml")
