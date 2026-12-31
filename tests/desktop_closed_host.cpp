@@ -181,9 +181,11 @@ void focusGainThatClosesTheHostWhileSyncingTheInputMethod(int operation, Capture
     check(!page.host.imeAssociated(), "The closed host attached no input context");
 }
 
-// A focus loss reads the edit session for the input method's log first, then changes the Ui in one operation.
+// With a focused field, a focus loss reads its edit session for the input method's log first, then changes the Ui in
+// one operation.
 void focusLossThatClosesTheHost(int operation, Capture capture) {
     FocusPage page;
+    check(bool(page.name.focus()), "The field has the focus");
     SendMessageW(page.host.window(), WM_SETFOCUS, 0, 0);
     closeDuring(page, WM_KILLFOCUS, operation, capture);
 }
