@@ -1558,6 +1558,68 @@ void mixedConfirmationKeepsOriginalBatch() {
     check(bool(button.invoke()) && submits == 2 && changes.count == 2 &&
           !test::requireValue(radio.describe()).invalid, "A later acceptance clears the surviving error");
 }
+// A callback that runs during a selection or a toggle: the capture's source read before anything changes, and the
+// repaint request between the new draft and its write.
+enum class Phase { capture, repaint };
+enum class Revoke { disable, remove, disableOption };
+void choiceCallbacksStopTheRemainingMutation() {
+    for (const bool radio : {false, true})
+        for (const auto phase : {Phase::capture, Phase::repaint})
+            for (const auto revoke : {Revoke::disable, Revoke::remove, Revoke::disableOption}) {
+                if (revoke == Revoke::disableOption && (!radio || phase == Phase::repaint)) continue;
+                for (const bool semantic : {false, true}) {
+                    SCOPED_TRACE(::testing::Message() << "radio " << radio << " phase " << static_cast<int>(phase)
+                                                      << " revoke " << static_cast<int>(revoke) << " semantic " << semantic);
+                    auto owner = test::createUi();
+                    auto& ui = *owner;
+                    std::optional<CheckboxHandle> box;
+                    std::optional<RadioGroupHandle> group;
+                    int writes = 0;
+                    if (radio) {
+                        group = test::requireValue(ui.addRadioGroup({.id = "field"}, choices));
+                        check(bool(group->connectSource({[] { return std::optional<OptionValue>{{"a"}}; },
+                                                         test::ignoreNotifications})), "Connect radio group");
+                        check(bool(group->connectImmediate([&](const auto&) { ++writes; return Result{}; })),
+                              "Connect radio writer");
+                    } else {
+                        box = test::requireValue(ui.addCheckbox({.id = "field"}));
+                        check(bool(box->connectSource({[] { return false; }, test::ignoreNotifications})), "Connect checkbox");
+                        check(bool(box->connectImmediate([&](const auto&) { ++writes; return Result{}; })),
+                              "Connect checkbox writer");
+                    }
+                    bool armed = false;
+                    const auto change = [&] {
+                        if (!std::exchange(armed, false)) return;
+                        Result changed;
+                        if (revoke == Revoke::disable) changed = radio ? group->enable(false) : box->enable(false);
+                        else if (revoke == Revoke::remove) changed = radio ? group->remove() : box->remove();
+                        else changed = group->enableOption({"b"}, false);
+                        check(bool(changed), "Change admission inside the callback");
+                    };
+                    Subscription events;
+                    if (phase == Phase::capture) {
+                        const auto reader = test::requireValue(ui.addLabel({.id = "reader"}));
+                        check(bool(reader.connectSource([&] { change(); return std::u16string(u"read"); })),
+                              "Connect the reader");
+                        events = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+                    } else {
+                        detail::access(ui).onInvalidate(change);
+                    }
+                    auto tree = ui.semantics();
+                    armed = true;
+                    const auto result = !radio ? (semantic ? tree.perform({"field"}, Verb::toggle) : box->toggle())
+                        : semantic ? tree.perform({"field", OptionValue{"b"}}, Verb::select) : group->select({"b"});
+                    check(!armed && result.status == (revoke == Revoke::remove ? Status::notFound : Status::disabled),
+                          "The revoked admission is the answer");
+                    check(writes == 0, "Nothing is written back after the revocation");
+                    if (revoke == Revoke::remove) continue;
+                    // Before the draft changes it stays; a draft already taken stays unwritten.
+                    const bool drafted = phase == Phase::repaint;
+                    if (radio) check(test::requireValue(group->draft()) == OptionValue{drafted ? "b" : "a"}, "Radio draft");
+                    else check(test::requireValue(box->draft()) == drafted, "Checkbox draft");
+                }
+            }
+}
 struct ListFixture {
     std::unique_ptr<Ui> owner = test::createUi();
     ListHandle list = test::requireValue(owner->addList({.id = "list", .label = u"List"}, choices));
@@ -2337,6 +2399,7 @@ TEST(removals, everyBuiltInTypeReleasesWhatItHoldsOnce) { everyBuiltInTypeReleas
 TEST(removals, drawingAreaCallbacksAreReleasedWithTheComponent) { drawingAreaCallbacksAreReleasedWithTheComponent(); }
 TEST(removals, sourceReadRequestingRemovalLeavesTheFieldAlone) { sourceReadRequestingRemovalLeavesTheFieldAlone(); }
 TEST(removals, listSubscribeRequestingRemovalSkipsTheRead) { listSubscribeRequestingRemovalSkipsTheRead(); }
+TEST(removals, choiceCallbacksStopTheRemainingMutation) { choiceCallbacksStopTheRemainingMutation(); }
 TEST(removals, creationDuringTheCaptureCannotTakeTheIdInProgress) { creationDuringTheCaptureCannotTakeTheIdInProgress(); }
 TEST(removals, dialogMemberRemovedDuringTheCaptureFailsTheCreation) { dialogMemberRemovedDuringTheCaptureFailsTheCreation(); }
 TEST(removals, tooltipSourceRemovedDuringTheCaptureFailsTheCreation) { tooltipSourceRemovedDuringTheCaptureFailsTheCreation(); }
