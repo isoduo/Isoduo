@@ -1121,6 +1121,12 @@ clipboard values, paths, semantic labels and diagnostic strings are outside
 the format. Native input, IME, real clipboard, external I/O and wall-clock
 activity are outside the fixture recipes.
 
+Version 1 accepts a `service` record only between a request (`setValue`,
+`invoke`, `keyDown`, `keyUp` or `frame`) and its outcome. A service call made
+during a `click` or `text` input is therefore outside version 1. The journal
+still records and encodes it, but `replayTrace` returns
+`TraceReplayStatus::malformed` for such a journal and does not create the fixture.
+
 The Linux Clang core job associates the settings denial sidecar with its
 `testing_trace` result in `first.xml`. The core report summary lists the
 sidecar filename and completeness only when the first result contains the

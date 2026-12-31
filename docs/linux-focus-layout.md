@@ -34,4 +34,7 @@ count. Keep the existing safeguards and author verification in place.
 
 The cases reuse both desktop builds and the lifecycle tool installation. The
 incremental runner cost is 40 serial session startups and probes per compiler.
-Use the JUnit suite duration to measure this cost on hosted runs.
+Read it in the Linux desktop clang and gcc jobs from the duration of
+`Trial Linux focus, layout and shutdown` and the artifact upload after it. The
+JUnit suite time in that artifact is the test share. Record the values on the
+ticket, not here.

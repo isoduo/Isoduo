@@ -26,6 +26,12 @@ function(check_report mode suite sizes phases repetitions_expected)
     "--benchmark_filter=^(${phase_pattern})/"
     --benchmark_format=json OUTPUT_VARIABLE report COMMAND_ERROR_IS_FATAL ANY)
   file(WRITE "${report_path}" "${report}")
+  # The library version is that of the pinned archive. It must not follow a repository around the build tree,
+  # or every saved baseline from another commit is refused.
+  string(JSON library_version GET "${report}" context library_version)
+  if(NOT library_version STREQUAL "v1.9.4")
+    message(FATAL_ERROR "${mode} report names benchmark library ${library_version}, not the pinned v1.9.4")
+  endif()
   foreach(key configuration revision compiler allocation_instrumentation)
     string(JSON ${key} GET "${report}" context "${key}")
   endforeach()

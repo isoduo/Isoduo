@@ -58,6 +58,8 @@ This criterion is independent of the PR selection and UIA trials.
 
 Reuse the two desktop builds. The additional cost per compiler is installing
 the session tools, two small test executables, six native runs and two
-session fixtures including a six-second timeout apiece. Estimate one
-additional runner minute per compiler pending hosted measurement. Record
-actual setup and test step durations separately. No checklist step is retired.
+session fixtures including a six-second timeout apiece. Read it in the Linux
+desktop clang and gcc jobs from `Install virtual desktop trial tools` and
+`Trial native X11 and Wayland window closure`; `Build desktop` includes the two
+executables. Record setup and test durations separately on the ticket, not
+here. No checklist step is retired.
