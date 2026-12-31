@@ -231,17 +231,17 @@ void rejectedCallsAreDiagnosed() {
 // Handlers reach the clipboard through the session's substitute, whichever way the test triggers them.
 void handlersUseTheSubstituteClipboard() {
     using namespace std::chrono_literals;
-    enum class Outcome { success, rejection, failure };
+    enum class OutcomeKind { success, rejection, failure };
     struct Service final : Clipboard {
-        Outcome outcome = Outcome::success;
+        OutcomeKind outcome = OutcomeKind::success;
         int writes = 0;
         int reads = 0;
         std::u16string written;
         bool writeText(std::u16string_view text) override {
             ++writes;
-            if (outcome == Outcome::failure) throw std::runtime_error("substitute failure");
+            if (outcome == OutcomeKind::failure) throw std::runtime_error("substitute failure");
             written = text;
-            return outcome == Outcome::success;
+            return outcome == OutcomeKind::success;
         }
         Query<std::u16string> readText() override {
             ++reads;
@@ -249,7 +249,7 @@ void handlersUseTheSubstituteClipboard() {
         }
     };
     for (const bool byClick : {true, false}) {
-        for (const auto outcome : {Outcome::success, Outcome::rejection, Outcome::failure}) {
+        for (const auto outcome : {OutcomeKind::success, OutcomeKind::rejection, OutcomeKind::failure}) {
             FixedMeasure measure;
             auto clipboard = std::make_unique<Service>();
             auto& service = *clipboard;
@@ -279,12 +279,12 @@ void handlersUseTheSubstituteClipboard() {
 
             if (byClick) static_cast<void>(session.click(*target.get()));
             else static_cast<void>(session.perform(*target.get(), Verb::invoke));
-            const auto expected = outcome == Outcome::success ? Status::ok : Status::failed;
+            const auto expected = outcome == OutcomeKind::success ? Status::ok : Status::failed;
             check(service.writes == 1 && handled == expected,
                   byClick ? "A click copies to the substitute" : "A semantic action copies to the substitute");
-            check((service.written == u"abc") == (outcome != Outcome::failure), "The substitute received the selection");
-            check(bool(ui.stopReason()) == (outcome == Outcome::failure), "Only a thrown failure stops the UI");
-            if (outcome != Outcome::failure)
+            check((service.written == u"abc") == (outcome != OutcomeKind::failure), "The substitute received the selection");
+            check(bool(ui.stopReason()) == (outcome == OutcomeKind::failure), "Only a thrown failure stops the UI");
+            if (outcome != OutcomeKind::failure)
                 check(!field.get()->copy() && service.writes == 1, "The substitute is removed after the call");
         }
     }

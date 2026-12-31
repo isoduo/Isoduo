@@ -563,16 +563,16 @@ template <class Kind> std::u16string errorOf(const typename Kind::Handle& field)
 }
 template <class Kind> bool focused(const typename Kind::Handle& field) { return test::requireValue(field.describe()).focused; }
 
-enum class Replacement { once, twice, sameSource };
+enum class ReplacementKind { once, twice, sameSource };
 
 template <class Kind> void groupAcceptanceLeavesAReplacedMember() {
-    for (const auto replacement : {Replacement::once, Replacement::twice, Replacement::sameSource}) {
+    for (const auto replacement : {ReplacementKind::once, ReplacementKind::twice, ReplacementKind::sameSource}) {
         ReplacingGroup<Kind> g;
         const auto original = g.f.model.source();
         g.connect(original);
         g.during = [&] {
-            if (replacement == Replacement::sameSource) return g.replaceWith(original);
-            if (replacement == Replacement::twice) g.replaceWith(g.middle.source());
+            if (replacement == ReplacementKind::sameSource) return g.replaceWith(original);
+            if (replacement == ReplacementKind::twice) g.replaceWith(g.middle.source());
             g.replaceWith(g.next.source());
         };
         const auto saved = g.apply.invoke();

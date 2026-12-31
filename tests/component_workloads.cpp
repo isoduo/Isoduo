@@ -247,9 +247,9 @@ void repeatedUpdates(std::size_t size) {
     });
 }
 
-enum class Injection { none, extraHit, extraPaint };
+enum class InjectionKind { none, extraHit, extraPaint };
 
-void screenWorkload(std::size_t size, const char* name, Injection injection) {
+void screenWorkload(std::size_t size, const char* name, InjectionKind injection) {
     const std::string_view phase = name;
     workload::Screen screen(size);
     if (size > 100) {
@@ -282,7 +282,7 @@ void screenWorkload(std::size_t size, const char* name, Injection injection) {
         const int x = target->bounds.x + target->bounds.w / 2;
         const int y = target->bounds.y + target->bounds.h / 2;
         check(target->clip.contains(x, y) == hit, "Expected distinct visible and clipped targets");
-        const bool inject = hit && injection == Injection::extraHit;
+        const bool inject = hit && injection == InjectionKind::extraHit;
         measure(size, name, [&] {
             std::size_t completed = 0;
             for (std::size_t index = 0; index < updateCount + static_cast<std::size_t>(inject); ++index) {
@@ -302,7 +302,7 @@ void screenWorkload(std::size_t size, const char* name, Injection injection) {
         check(text.hasFont(), "Benchmark font could not be loaded");
         detail::ShapedMeasure shaped(text);
         Frame drawn = initial;
-        if (injection == Injection::extraPaint) {
+        if (injection == InjectionKind::extraPaint) {
             // An open context menu is extra paint that only the product's draw list generation adds.
             MenuItem item;
             item.id = "app.item";
@@ -390,9 +390,9 @@ void registerWorkload(const char* phase, Work work, std::size_t expected = 0, bo
 int main(int argc, char** argv) {
 #ifdef ISODUO_COMPONENT_BENCHMARK
     const std::string_view flag = argc > 1 ? argv[1] : "";
-    const auto injection = flag == "--inject-extra-hit" ? Injection::extraHit
-                         : flag == "--inject-extra-paint" ? Injection::extraPaint : Injection::none;
-    if (injection != Injection::none) {
+    const auto injection = flag == "--inject-extra-hit" ? InjectionKind::extraHit
+                         : flag == "--inject-extra-paint" ? InjectionKind::extraPaint : InjectionKind::none;
+    if (injection != InjectionKind::none) {
         std::move(argv + 2, argv + argc + 1, argv + 1);
         --argc;
     }

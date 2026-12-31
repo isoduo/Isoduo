@@ -58,13 +58,13 @@ Result admitCreation(UiState& state, const Component& component, std::string_vie
                      bool recheck = false);
 // The type a creation's id is in use by while the creation is in progress: the component type's name, or "custom".
 std::string_view creationTypeName(ComponentKind kind);
-// UI-thread-owned components addressed by logical IDs, never visual part paths.
 // Runs `run` when the scope ends, however it ends. It runs in a destructor, so it must not throw.
 template <class Run> struct ScopeExit {
     Run run;
     ~ScopeExit() { run(); }
 };
 
+// UI-thread-owned components addressed by logical IDs, never visual part paths.
 class UiState {
     friend class isoduo::TestingSession;
     friend struct ApplicationCallProbe;  // tests/application_calls.cpp
@@ -1003,9 +1003,9 @@ private:
     Result submitField(ComponentWrite& component, bool command);
     Result travel(std::string_view id, bool forward);
     Result editKey(KeyPress key);  // the keys a text field takes
+    Result beginHostInput(OperationScope& operation);  // text and keys from the host: see its definition
     // Multi-line cursor movement over the lines the last arrange settled. A host that can lay out
     // again on demand registers onRelayout so keys typed faster than frames never see stale lines.
-    Result beginHostInput(OperationScope& operation);
     Result moveCursor(const Id& id, const std::function<bool(TextFieldState&, const TextFieldView&)>& move);
     // Bumped by every property that changes how text lines up (alignment, justification, spacing, the
     // justify-as-left setting): the lines cursor keys use are stale until an arrange sees the new value.
