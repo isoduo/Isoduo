@@ -2198,6 +2198,9 @@ void checkTabOrder(Ui& ui, const std::vector<Id>& order) {
 void tabOrderAndLabelsFollowInsertionAndRemoval() {
     auto owner = test::createUi();
     auto& ui = *owner;
+    const auto checkChildren = [&](const std::vector<NodeRef>& children) {
+        check(test::requireValue(ui.semantics().children({})) == children, "Semantic children follow declaration order");
+    };
     // Declaration order differs from identifier order.
     const auto first = test::requireValue(ui.addButton({.id = "d"}));
     test::requireValue(ui.addLabel({.id = "b.label", .value = u"Name", .target = "b", .labelKind = LabelKind::name}));
@@ -2205,17 +2208,21 @@ void tabOrderAndLabelsFollowInsertionAndRemoval() {
     const auto last = test::requireValue(ui.addButton({.id = "a"}));
     const auto described = [&] { return test::requireValue(box.describe()); };
     checkTabOrder(ui, {"d", "b", "a"});
+    checkChildren({{"d"}, {"b.label"}, {"b"}, {"a"}});
 
     test::requireValue(ui.addLabel({.id = "b.help", .value = u"Help", .target = "b", .labelKind = LabelKind::description}));
     check(described().labels == std::vector<Id>{"b.label", "b.help"} && described().name == u"Name" &&
           described().description == u"Help", "An inserted label joins after the earlier one");
     test::requireValue(ui.addButton({.id = "c"}));
     checkTabOrder(ui, {"d", "b", "a", "c"});
+    checkChildren({{"d"}, {"b.label"}, {"b"}, {"a"}, {"b.help"}, {"c"}});
 
     check(bool(box.remove()), "Remove from the middle of the order");
     checkTabOrder(ui, {"d", "a", "c"});
+    checkChildren({{"d"}, {"b.label"}, {"a"}, {"b.help"}, {"c"}});
     box = test::requireValue(ui.addCheckbox({.id = "b", .label = u"Fallback"}));
     checkTabOrder(ui, {"d", "a", "c", "b"});
+    checkChildren({{"d"}, {"b.label"}, {"a"}, {"b.help"}, {"c"}, {"b"}});
     check(described().labels == std::vector<Id>{"b.label", "b.help"} && described().name == u"Name",
           "A component inserted again takes its labels in their order");
 
