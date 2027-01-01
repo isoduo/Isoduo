@@ -2,6 +2,8 @@
 // production desktop host, presses Ctrl+V or Ctrl+X, holds the clipboard peer's answer back until the frame of that key
 // press is on screen, and then sends nothing more.
 //
+// So must a text the application sets itself (#254): that case presses nothing and posts the edit once the window idles.
+//
 // The test looks at the host each time it is about to wait for events, never at the clock: once the field holds the
 // result, a frame showing it must have been presented. A posted empty function, which invalidates nothing, lets the
 // host finish any frame it was already owed before the second look.
@@ -32,7 +34,7 @@ using detail::LinuxDesktopTest;
 using test::check;
 
 namespace {
-enum class Action { paste, cut, failedPaste };
+enum class Action { paste, cut, failedPaste, postedEdit };
 // Whether the field's source reports the write-back itself. A field takes a paste or a cut only with a connected write.
 enum class Binding { silent, notifying };
 constexpr std::u16string_view original = u"replace me";
@@ -293,7 +295,8 @@ void clipboardResultIsPresented(DesktopBackendKind backend, Action action, Bindi
     auto& desktop = *created.desktop;
     check(bool(field.focus()) && bool(field.select(0, static_cast<unsigned>(original.size()))), "Select the value");
 
-    const std::u16string_view expected = action == Action::paste ? pasted : action == Action::cut ? u"" : original;
+    const std::u16string_view expected = action == Action::paste || action == Action::postedEdit ? pasted
+                                       : action == Action::cut ? u"" : original;
     const auto draft = [&] { return test::requireValue(field.draft()); };
     const auto done = [&] { return action == Action::failedPaste ? failures == 1 : draft() == expected; };
     int frames = 0;
@@ -304,7 +307,7 @@ void clipboardResultIsPresented(DesktopBackendKind backend, Action action, Bindi
     });
 
     enum class Step { open, pressed, released, idle, closing } step = Step::open;
-    int framesAtKey = 0, waits = 0, stale = 0, idleWaits = 0, idleFrames = 0;
+    int framesAtKey = 0, waits = 0, quietWaits = 0, stale = 0, idleWaits = 0, idleFrames = 0;
     const auto wake = [&] { check(bool(desktop.post([] {})), "Wake the host"); };
     // The next look depends on the X server or the compositor: give it time, so that a slow one is not a failure.
     const auto wakeLater = [&] {
@@ -316,6 +319,16 @@ void clipboardResultIsPresented(DesktopBackendKind backend, Action action, Bindi
         check(++waits < 8000, "The case finishes");
         switch (step) {
         case Step::open:
+            if (action == Action::postedEdit) {
+                // A frame the host still owes the opened window would hide the defect.
+                quietWaits = frames && frames == framesAtKey && timeout < 0 ? quietWaits + 1 : 0;
+                framesAtKey = frames;
+                if (quietWaits < 20) return wakeLater();
+                step = Step::released;
+                check(bool(desktop.post([&] { check(bool(field.setValue(std::u16string(pasted))), "Set the text"); })),
+                      "Post the edit");
+                return;
+            }
             if (!frames || !peer->pressControl(desktop)) return wakeLater();
             framesAtKey = frames;
             step = Step::pressed;
@@ -333,7 +346,7 @@ void clipboardResultIsPresented(DesktopBackendKind backend, Action action, Bindi
             if (!done()) return;
             // A failed transfer changes nothing, so it owes no frame.
             if (action != Action::failedPaste && !presented) {
-                check(++stale < 2, "The clipboard result is presented without further input");
+                check(++stale < 2, "The result is presented without further input");
                 return wake();
             }
             step = Step::idle;
@@ -373,7 +386,8 @@ int main(int argc, char** argv) {
     const auto backend = name == "x11" ? DesktopBackendKind::x11 : DesktopBackendKind::wayland;
     if (backend == DesktopBackendKind::x11) XInitThreads();
     constexpr std::pair<Action, const char*> actions[]{
-        {Action::paste, "paste"}, {Action::cut, "cut"}, {Action::failedPaste, "failed paste"}};
+        {Action::paste, "paste"}, {Action::cut, "cut"}, {Action::failedPaste, "failed paste"},
+        {Action::postedEdit, "posted edit"}};
     constexpr std::pair<Binding, const char*> sources[]{
         {Binding::silent, "silent source"}, {Binding::notifying, "notifying source"}};
     int failures = 0;

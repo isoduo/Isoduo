@@ -881,6 +881,72 @@ void sourceNotificationsRequestARepaint() {
           "An external model update makes the new value visible to the host");
 }
 
+// The host repaints only when asked. Each change that shows asks by itself, through the typed handle or the semantic
+// tree; one that is refused or shows nothing new asks for nothing.
+void programmaticTextEditsRequestAFrame() {
+    for (const bool rich : {false, true}) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        const auto field = test::requireValue(ui.addTextField({.id = "field", .multiline = true, .rich = rich}));
+        if (rich) {
+            check(bool(field.connectRichSource({[] { return RichText{u"first line", {}}; }, test::ignoreNotifications})) &&
+                      bool(field.connectRichConfirmed([](const auto&) { return Result{}; })), "Connect the rich field");
+        } else {
+            check(bool(field.connectSource({[] { return std::u16string(u"first line"); }, test::ignoreNotifications})) &&
+                      bool(field.connectConfirmed([](const auto&) { return Result{}; })), "Connect the field");
+        }
+        int frames = 0;
+        detail::access(ui).onInvalidate([&] { ++frames; });
+        const auto asked = [&](const Result& result) { return std::pair{result.status, std::exchange(frames, 0) > 0}; };
+        const std::pair shows{Status::ok, true}, showsNothingNew{Status::ok, false};
+
+        check(asked(field.setValue(u"one two")) == shows, "setValue");
+        check(asked(field.setValue(u"one two")) == showsNothingNew, "setValue with the same text");
+        check(asked(field.undo()) == shows && asked(field.redo()) == shows, "undo and redo");
+        check(asked(field.redo()) == std::pair{Status::emptyHistory, false}, "redo without a later change");
+        check(asked(field.select(0, 3)) == shows, "select");
+        check(asked(field.select(0, 3)) == showsNothingNew, "select the same range");
+        check(asked(field.select(0, 99)) == std::pair{Status::invalidValue, false}, "select past the end");
+        check(asked(field.selectWord(5)) == shows && asked(field.selectWord(5)) == showsNothingNew, "selectWord");
+        check(asked(field.selectParagraph(0)) == shows, "selectParagraph");
+        check(asked(ui.semantics().perform({"field"}, Verb::setValue, std::u16string(u"three"))) == shows, "Verb::setValue");
+        check(asked(ui.semantics().perform({"field"}, Verb::setValue, std::u16string(u"three"))) == showsNothingNew,
+              "Verb::setValue with the same text");
+        check(asked(field.resetToSource()) == shows, "resetToSource");
+        check(asked(field.resetToSource()) == showsNothingNew, "resetToSource without a draft");
+        if (!rich) continue;
+        const RichText styled{u"styled", {{.start = 0, .length = 6, .bold = true, .color = {}}}};
+        StyleChange italic;
+        italic.italic = true;
+        TextStyle bold;
+        bold.bold = true;
+        check(asked(field.setRichValue(styled)) == shows, "setRichValue");
+        check(asked(field.setRichValue(styled)) == showsNothingNew, "setRichValue with the same value");
+        check(asked(field.setStyle(0, 3, italic)) == shows, "setStyle");
+        check(asked(field.setStyle(0, 3, italic)) == showsNothingNew, "setStyle with the same style");
+        check(asked(field.select(0, 0)) == shows, "select the start");
+        check(asked(field.setTypingStyle(bold)) == shows, "setTypingStyle");
+    }
+}
+
+void textEditRequestsItsFrameAfterTheWrite() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    const auto field = test::requireValue(ui.addTextField({.id = "field"}));
+    std::u16string model = u"old", atFrame;
+    Result answer;
+    check(bool(field.connectSource({[&] { return model; }, test::ignoreNotifications})) &&
+              bool(field.connectImmediate([&](const Change<TextFieldHandle>& change) {
+                  if (answer) model = change.value;
+                  return answer;
+              })), "Connect an immediate write");
+    int frames = 0;
+    detail::access(ui).onInvalidate([&] { ++frames; atFrame = model; });
+    check(bool(field.setValue(u"new")) && frames > 0 && atFrame == u"new", "The requested frame finds the written value");
+    frames = 0;
+    answer = {Status::invalidValue, u"Refused"};
+    check(!field.setValue(u"bad") && frames > 0 && test::requireValue(field.describe()).error == u"Refused",
+          "A refused write keeps the draft and its error, which a frame shows");
+}
+
 void ungroupedConfirmedConnectionWritesOnlyOnConfirm() {
     std::u16string model = u"before", origin;
     std::function<void()> changed;
@@ -2549,6 +2615,8 @@ TEST(components, workerReadsAreRejectedBeforeComponentLookup) { workerReadsAreRe
 TEST(components, groupActionCannotBeReplaced) { groupActionCannotBeReplaced(); }
 TEST(components, unconnectedTextRejectsEdits) { unconnectedTextRejectsEdits(); }
 TEST(components, ungroupedConfirmedConnectionWritesOnlyOnConfirm) { ungroupedConfirmedConnectionWritesOnlyOnConfirm(); }
+TEST(components, programmaticTextEditsRequestAFrame) { programmaticTextEditsRequestAFrame(); }
+TEST(components, textEditRequestsItsFrameAfterTheWrite) { textEditRequestsItsFrameAfterTheWrite(); }
 TEST(components, sourceNotificationsRequestARepaint) { sourceNotificationsRequestARepaint(); }
 TEST(components, cancellingARejectedDraftClearsItsErrorWithoutWriting) { cancellingARejectedDraftClearsItsErrorWithoutWriting(); }
 TEST(components, explicitImmediateWriteKeepsARejectedDraft) { explicitImmediateWriteKeepsARejectedDraft(); }
