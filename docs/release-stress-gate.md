@@ -6,8 +6,10 @@ GitHub-hosted Windows runner and checks out the dispatch SHA. PRs, pushes,
 tags, schedules and manual full verification cannot start either suite.
 
 Whether the results decide the draft depends on one committed file,
-`cmake/ci/StressPromotion.json`. **It does not exist yet.** No promotion
-evidence has been recorded.
+`cmake/ci/StressPromotion.json`. **It does not exist yet.** The runs under
+[Trial evidence](#trial-evidence) complete both streaks. No tag run has shown
+the exclusion of both suites yet. Committing the record is the author's
+decision.
 
 | Record | Stress jobs | Draft |
 | --- | --- | --- |
@@ -39,6 +41,24 @@ The UIA evidence directory never leaves its runner. The job uploads one derived
 file, `outcomes.tsv`, as `release-evidence-<attempt>-uia`, on success and on
 failure. See [the UIA trial](uia-candidate-trial.md#outcome-table). It is a
 record for people. The gate reads only the receipt.
+
+## Trial evidence
+
+Five consecutive dispatches ran for
+`14880ccbfcd6c0145f6ccc1b3441ac9bdb3ffe37` on 2027-01-01. Every suite passed on
+the first attempt of its run, without a retry or a missing case. The last three
+columns are runner minutes.
+
+| Run | Clipboard | UIA | `clipboard-stress` | `uia-stress` | Whole run |
+| --- | --- | --- | --- | --- | --- |
+| [53099732952](https://github.com/isoduo/Isoduo/actions/runs/53099732952) | 200 of 200 | 40 of 40 | 8.9 | 13.2 | 76.7 |
+| [53103938256](https://github.com/isoduo/Isoduo/actions/runs/53103938256) | 200 of 200 | 40 of 40 | 7.6 | 11.5 | 61.1 |
+| [53107082048](https://github.com/isoduo/Isoduo/actions/runs/53107082048) | 200 of 200 | 40 of 40 | 7.1 | 10.3 | 84.7 |
+| [53111164303](https://github.com/isoduo/Isoduo/actions/runs/53111164303) | 200 of 200 | 40 of 40 | 8.8 | 12.4 | 86.6 |
+| [53115362075](https://github.com/isoduo/Isoduo/actions/runs/53115362075) | 200 of 200 | 40 of 40 | 7.4 | 12.2 | 62.8 |
+
+The automatic draft of each run was deleted before the next dispatch, because
+an existing draft makes a dispatch ineligible.
 
 ## Promotion
 
@@ -101,6 +121,9 @@ until then.
 
 ## Runner cost
 
-Unmeasured. No hosted run of either job exists. Each dispatch adds two Windows
-jobs with their own desktop build, limited to 60 minutes for clipboard and 120
-minutes for UIA.
+Each dispatch adds two Windows jobs with their own desktop build, limited to
+60 minutes for clipboard and 120 minutes for UIA. Measured over the five trial
+dispatches, `clipboard-stress` took 8.0 runner minutes on average (7.1 to 8.9)
+and `uia-stress` 11.9 (10.3 to 13.2). Both include setup and build. A complete
+dispatch with its archive jobs took 74.4 (61.1 to 86.6). Neither stress job
+waited more than 4 seconds for a runner.
