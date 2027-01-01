@@ -19,7 +19,11 @@ FontFile systemFontFile(std::u16string_view family);
 // then draws the look from the regular face. (false, false) is systemFontFile.
 FontFile systemStyledFontFile(std::u16string_view family, bool bold, bool italic);
 long systemFontCatalogError();
-#ifndef _WIN32
+#ifdef _WIN32
+// Decides between equally suitable faces, because the order of the system set can change between reads.
+// Files in the Windows Fonts folder come first: an application package can remove its own copy.
+bool fontFilePrecedes(const FontFile& a, const FontFile& b, const std::filesystem::path& fontsFolder);
+#else
 std::u16string_view systemEmojiFamily();
 #endif
 }

@@ -57,24 +57,60 @@ if(ISODUO_BUILD_TESTS)
     configure_file("${harfbuzz_SOURCE}/test/subset/data/fonts/${font}.ttf" "${font_fixture}/fonts/${font}.ttf" COPYONLY)
   endforeach()
   configure_file(tests/linux_fonts.conf.in "${font_fixture}/fonts.conf" @ONLY)
-  add_test(NAME linux_fonts COMMAND isoduo_linux_font_tests)
-  set_tests_properties(linux_fonts PROPERTIES ENVIRONMENT "FONTCONFIG_FILE=${font_fixture}/fonts.conf")
+  register_host_application_cases(linux_fonts isoduo_linux_font_tests
+    ENVIRONMENT "FONTCONFIG_FILE=${font_fixture}/fonts.conf")
+  add_test(NAME linux_clipboard_trial_identity COMMAND "${CMAKE_COMMAND}"
+    "-DFIXTURE_ROOT=${CMAKE_CURRENT_BINARY_DIR}/linux-clipboard-trial-fixture"
+    -P "${PROJECT_SOURCE_DIR}/tests/linux_clipboard_trial.cmake")
   add_executable(isoduo_linux_preferences_tests tests/linux_preferences.cpp)
   isoduo_target(isoduo_linux_preferences_tests)
   target_include_directories(isoduo_linux_preferences_tests PRIVATE src)
   target_link_libraries(isoduo_linux_preferences_tests PRIVATE Isoduo::Desktop PkgConfig::ISODUO_LINUX_DESKTOP)
-  add_test(NAME linux_preferences COMMAND isoduo_linux_preferences_tests)
+  register_host_application_cases(linux_preferences isoduo_linux_preferences_tests)
 
   add_executable(isoduo_linux_desktop_startup_tests tests/linux_desktop_startup.cpp)
   isoduo_target(isoduo_linux_desktop_startup_tests)
-  target_link_libraries(isoduo_linux_desktop_startup_tests PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb)
+  target_link_libraries(isoduo_linux_desktop_startup_tests PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb isoduo_gmock_main)
   add_test(NAME linux_desktop_startup COMMAND isoduo_linux_desktop_startup_tests)
 
   # Requires a display. Keep it opt-in and runnable on both desktop sessions.
   add_executable(isoduo_linux_desktop_native tests/linux_desktop_native.cpp)
   isoduo_target(isoduo_linux_desktop_native)
   target_include_directories(isoduo_linux_desktop_native PRIVATE src third_party)
-  target_link_libraries(isoduo_linux_desktop_native PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb Isoduo::AppearanceMaterial)
+  target_link_libraries(isoduo_linux_desktop_native PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb Isoduo::AppearanceMaterial
+    PkgConfig::ISODUO_LINUX_DESKTOP)
+  add_executable(isoduo_linux_session tests/linux_virtual_session.cpp)
+  isoduo_target(isoduo_linux_session)
+  add_executable(isoduo_linux_lifecycle tests/linux_window_lifecycle.cpp)
+  isoduo_target(isoduo_linux_lifecycle)
+  foreach(protocol IN ITEMS x11 wayland)
+    foreach(mode IN ITEMS close program wrapper)
+      add_test(NAME linux_lifecycle_${protocol}_${mode}
+        COMMAND isoduo_linux_session ${protocol} 30 "$<TARGET_FILE:isoduo_linux_lifecycle>"
+          "$<TARGET_FILE:isoduo_linux_desktop_native>" ${protocol} ${mode})
+      set_tests_properties(linux_lifecycle_${protocol}_${mode} PROPERTIES
+        LABELS linux_lifecycle TIMEOUT 40 SKIP_RETURN_CODE 77)
+    endforeach()
+    add_test(NAME linux_lifecycle_${protocol}_session COMMAND "${CMAKE_COMMAND}"
+      "-DSESSION=$<TARGET_FILE:isoduo_linux_session>" "-DBACKEND=${protocol}"
+      "-DDRIVER=$<TARGET_FILE:isoduo_linux_lifecycle>" "-DPROBE=$<TARGET_FILE:isoduo_linux_desktop_native>"
+      "-DSTARTUP=$<TARGET_FILE:isoduo_linux_desktop_startup_tests>"
+      -P "${PROJECT_SOURCE_DIR}/tests/linux_virtual_session.cmake")
+    set_tests_properties(linux_lifecycle_${protocol}_session PROPERTIES LABELS linux_lifecycle TIMEOUT 90)
+  endforeach()
+  include("${CMAKE_CURRENT_LIST_DIR}/LinuxFocusLayoutCases.cmake")
+  add_test(NAME linux_focus_layout_report COMMAND "${CMAKE_COMMAND}"
+    -P "${PROJECT_SOURCE_DIR}/tests/linux_focus_layout_report.cmake")
+  foreach(protocol IN ITEMS x11 wayland)
+    foreach(backend IN ITEMS opengl vulkan)
+      foreach(mode IN LISTS linuxFocusLayoutCases)
+        set(case linux_focus_layout_${protocol}_${backend}_${mode})
+        add_test(NAME ${case} COMMAND isoduo_linux_session ${protocol} 35
+          "$<TARGET_FILE:isoduo_linux_desktop_native>" ${protocol} ${mode} --render-backend ${backend})
+        set_tests_properties(${case} PROPERTIES LABELS linux_focus_layout TIMEOUT 45 SKIP_RETURN_CODE 77)
+      endforeach()
+    endforeach()
+  endforeach()
   add_test(NAME retained_item_painting COMMAND isoduo_linux_desktop_native auto retained-item-painting)
   add_test(NAME desktop_opengl_debug_error_opengl
     COMMAND isoduo_linux_desktop_native auto opengl-debug-error --render-backend opengl)
@@ -127,7 +163,7 @@ if(ISODUO_BUILD_TESTS)
   isoduo_target(isoduo_linux_render_verify_args_tests)
   target_include_directories(isoduo_linux_render_verify_args_tests PRIVATE src)
   target_link_libraries(isoduo_linux_render_verify_args_tests PRIVATE Isoduo::Desktop)
-  add_test(NAME linux_render_verify_args COMMAND isoduo_linux_render_verify_args_tests)
+  register_host_application_cases(linux_render_verify_args isoduo_linux_render_verify_args_tests)
   add_executable(isoduo_linux_demo_perf tests/linux_demo_perf.cpp)
   isoduo_target(isoduo_linux_demo_perf)
   target_include_directories(isoduo_linux_demo_perf PRIVATE src)
@@ -143,13 +179,47 @@ if(ISODUO_BUILD_TESTS)
   isoduo_target(isoduo_linux_clipboard_native)
   target_include_directories(isoduo_linux_clipboard_native PRIVATE src)
   target_link_libraries(isoduo_linux_clipboard_native PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb)
+  add_executable(isoduo_linux_clipboard_transfer tests/linux_clipboard_transfer.cpp)
+  isoduo_target(isoduo_linux_clipboard_transfer)
+  target_link_libraries(isoduo_linux_clipboard_transfer PRIVATE PkgConfig::ISODUO_LINUX_DESKTOP)
+  foreach(protocol IN ITEMS x11 wayland)
+    foreach(scenario IN ITEMS plain rich text-only large truncated)
+      set(case linux_clipboard_transfer_${protocol}_${scenario})
+      add_test(NAME ${case}
+        COMMAND isoduo_linux_session ${protocol} 30 "$<TARGET_FILE:isoduo_linux_clipboard_transfer>"
+          "$<TARGET_FILE:isoduo_linux_clipboard_native>" ${protocol} ${scenario})
+      set_tests_properties(${case} PROPERTIES LABELS linux_clipboard_transfer TIMEOUT 40 SKIP_RETURN_CODE 77)
+    endforeach()
+  endforeach()
 
   add_executable(isoduo_linux_accessibility_host tests/linux_accessibility_host.cpp)
   isoduo_target(isoduo_linux_accessibility_host)
   target_include_directories(isoduo_linux_accessibility_host PRIVATE src)
   target_link_libraries(isoduo_linux_accessibility_host PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb PkgConfig::ISODUO_LINUX_DESKTOP)
   find_program(ISODUO_DBUS_RUN_SESSION dbus-run-session)
+  add_test(NAME linux_atspi_inventory COMMAND "${CMAKE_COMMAND}"
+    -P "${PROJECT_SOURCE_DIR}/tests/linux_atspi_inventory.cmake")
+  if(ISODUO_LINUX_SANITIZERS AND NOT ISODUO_DBUS_RUN_SESSION)
+    message(FATAL_ERROR "Linux sanitizer coverage requires dbus-run-session for AT-SPI")
+  endif()
   if(ISODUO_DBUS_RUN_SESSION)
+    add_executable(isoduo_linux_accessibility_client tests/linux_accessibility_client.cpp)
+    isoduo_target(isoduo_linux_accessibility_client)
+    target_link_libraries(isoduo_linux_accessibility_client PRIVATE PkgConfig::ISODUO_LINUX_DESKTOP)
+    foreach(protocol IN ITEMS x11 wayland)
+      foreach(scenario IN ITEMS text menu replacement missing unavailable)
+        set(session_bus "${ISODUO_DBUS_RUN_SESSION}" --)
+        if(scenario STREQUAL "unavailable")
+          unset(session_bus)
+        endif()
+        add_test(NAME linux_atspi_${protocol}_${scenario}
+          COMMAND isoduo_linux_session ${protocol} 30 ${session_bus}
+            "$<TARGET_FILE:isoduo_linux_accessibility_client>"
+            "$<TARGET_FILE:isoduo_linux_accessibility_host>" ${protocol} ${scenario})
+        set_tests_properties(linux_atspi_${protocol}_${scenario} PROPERTIES
+          LABELS linux_atspi TIMEOUT 40 SKIP_RETURN_CODE 77)
+      endforeach()
+    endforeach()
     add_test(NAME desktop_atspi_handler_failure COMMAND "${ISODUO_DBUS_RUN_SESSION}" --
       $<TARGET_FILE:isoduo_linux_accessibility_host> atspi-handler-failure)
     set_tests_properties(desktop_atspi_handler_failure PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
@@ -161,12 +231,35 @@ if(ISODUO_BUILD_TESTS)
       add_test(NAME desktop_atspi_destroyed_in_${entry} COMMAND "${ISODUO_DBUS_RUN_SESSION}" --
         $<TARGET_FILE:isoduo_linux_accessibility_host> atspi-destroyed-in-callback ${entry})
       set_tests_properties(desktop_atspi_destroyed_in_${entry} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+      if(ISODUO_LINUX_SANITIZERS)
+        set_tests_properties(desktop_atspi_destroyed_in_${entry} PROPERTIES
+          LABELS linux_sanitizers ENVIRONMENT "${isoduo_sanitizer_environment}")
+      endif()
     endforeach()
   endif()
   # Opens a native window: run it in a GNOME Wayland or Xfce Xorg session.
   add_executable(isoduo_desktop_post_tests tests/desktop_post.cpp)
   isoduo_target(isoduo_desktop_post_tests)
-  target_link_libraries(isoduo_desktop_post_tests PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb)
+  target_link_libraries(isoduo_desktop_post_tests PRIVATE Isoduo::Desktop Isoduo::AppearanceWeb isoduo_gmock_main)
+  if(ISODUO_THREAD_SANITIZER)
+    # Both cases call Desktop::post from a worker thread, under a private X server.
+    foreach(entry post_to_ui_thread:postedWorkRunsOnTheDesktopThread
+                  post_rejection_from_worker:emptyWorkerPostRejection)
+      string(REPLACE ":" ";" entry "${entry}")
+      list(GET entry 0 name)
+      list(GET entry 1 case)
+      add_test(NAME tsan_${name} COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:isoduo_desktop_post_tests>"
+        "-DARGUMENT=--gtest_filter=DesktopPost.${case}" -P "${PROJECT_SOURCE_DIR}/tests/xvfb_session.cmake")
+      isoduo_thread_sanitizer_case(tsan_${name})
+      # Without a session bus there is no accessibility bridge. Its GDBus thread lives in an
+      # uninstrumented GLib, where ThreadSanitizer cannot see the locks and reports false races.
+      # llvmpipe's raster threads run inside uninstrumented Mesa and cause the same false
+      # reports, so render on the calling thread.
+      set_property(TEST tsan_${name} APPEND PROPERTY ENVIRONMENT
+        "DBUS_SESSION_BUS_ADDRESS=disabled:" "LP_NUM_THREADS=0")
+    endforeach()
+  endif()
   add_executable(isoduo_linux_failure_prompt tests/linux_failure_prompt.cpp)
   isoduo_target(isoduo_linux_failure_prompt)
   target_include_directories(isoduo_linux_failure_prompt PRIVATE src)
@@ -183,23 +276,23 @@ if(ISODUO_BUILD_TESTS)
   isoduo_target(isoduo_wayland_ime_tests)
   target_include_directories(isoduo_wayland_ime_tests PRIVATE src "${PROJECT_BINARY_DIR}/generated")
   target_link_libraries(isoduo_wayland_ime_tests PRIVATE isoduo_desktop isoduo_appearance_web PkgConfig::ISODUO_LINUX_DESKTOP)
-  add_test(NAME wayland_ime COMMAND isoduo_wayland_ime_tests)
+  register_host_application_cases(wayland_ime isoduo_wayland_ime_tests)
   # Needs no X server: its definitions of the XIM functions take the place of libX11's.
   add_executable(isoduo_x11_ime_tests tests/x11_ime.cpp)
   isoduo_target(isoduo_x11_ime_tests)
   target_include_directories(isoduo_x11_ime_tests PRIVATE src)
   target_link_libraries(isoduo_x11_ime_tests PRIVATE isoduo_desktop isoduo_appearance_web PkgConfig::ISODUO_LINUX_DESKTOP)
-  add_test(NAME x11_ime COMMAND isoduo_x11_ime_tests)
+  register_host_application_cases(x11_ime isoduo_x11_ime_tests)
   add_executable(isoduo_linux_key_tests tests/linux_keys.cpp)
   isoduo_target(isoduo_linux_key_tests)
   target_include_directories(isoduo_linux_key_tests PRIVATE src)
   target_link_libraries(isoduo_linux_key_tests PRIVATE isoduo_desktop PkgConfig::ISODUO_LINUX_DESKTOP)
-  add_test(NAME linux_keys COMMAND isoduo_linux_key_tests)
+  register_host_application_cases(linux_keys isoduo_linux_key_tests)
   # Runs in its own Xvfb server. Without xvfb-run the test fails; it is never skipped.
   add_executable(isoduo_linux_x11_event_tests tests/linux_x11_events.cpp)
   isoduo_target(isoduo_linux_x11_event_tests)
   target_include_directories(isoduo_linux_x11_event_tests PRIVATE src)
-  target_link_libraries(isoduo_linux_x11_event_tests PRIVATE isoduo_desktop PkgConfig::ISODUO_LINUX_DESKTOP)
+  target_link_libraries(isoduo_linux_x11_event_tests PRIVATE isoduo_desktop PkgConfig::ISODUO_LINUX_DESKTOP isoduo_gmock_main)
   add_test(NAME linux_x11_events COMMAND "${CMAKE_COMMAND}"
     "-DPROGRAM=$<TARGET_FILE:isoduo_linux_x11_event_tests>" -P "${PROJECT_SOURCE_DIR}/tests/xvfb_session.cmake")
   set_tests_properties(linux_x11_events PROPERTIES TIMEOUT 60)
@@ -221,8 +314,8 @@ if(ISODUO_BUILD_TESTS)
   target_include_directories(isoduo_wayland_window_tests PRIVATE src "${PROJECT_BINARY_DIR}/generated")
   target_link_libraries(isoduo_wayland_window_tests PRIVATE isoduo_desktop isoduo_appearance_web
     PkgConfig::ISODUO_LINUX_DESKTOP PkgConfig::ISODUO_WAYLAND_SERVER)
-  add_test(NAME wayland_window COMMAND isoduo_wayland_window_tests)
-  set_tests_properties(wayland_window PROPERTIES TIMEOUT 60)
+  register_host_application_cases(wayland_window isoduo_wayland_window_tests
+    TIMEOUT 60)
   # Needs no compositor either: the same fixture serves the data device.
   add_executable(isoduo_wayland_clipboard_event_tests tests/wayland_clipboard_events.cpp)
   isoduo_target(isoduo_wayland_clipboard_event_tests)
@@ -234,13 +327,13 @@ if(ISODUO_BUILD_TESTS)
     PkgConfig::ISODUO_LINUX_DESKTOP PkgConfig::ISODUO_WAYLAND_SERVER)
   # Both test programs compile the generated headers; generate them once, before either.
   add_dependencies(isoduo_wayland_clipboard_event_tests isoduo_wayland_window_tests)
-  add_test(NAME wayland_clipboard_events COMMAND isoduo_wayland_clipboard_event_tests)
-  set_tests_properties(wayland_clipboard_events PROPERTIES TIMEOUT 60)
+  register_host_application_cases(wayland_clipboard_events isoduo_wayland_clipboard_event_tests
+    TIMEOUT 60)
   # Two X11 connections in their own Xvfb server, never the desktop's clipboard. Never skipped.
   add_executable(isoduo_linux_x11_clipboard_event_tests tests/linux_x11_clipboard_events.cpp)
   isoduo_target(isoduo_linux_x11_clipboard_event_tests)
   target_include_directories(isoduo_linux_x11_clipboard_event_tests PRIVATE src)
-  target_link_libraries(isoduo_linux_x11_clipboard_event_tests PRIVATE isoduo_desktop PkgConfig::ISODUO_LINUX_DESKTOP)
+  target_link_libraries(isoduo_linux_x11_clipboard_event_tests PRIVATE isoduo_desktop PkgConfig::ISODUO_LINUX_DESKTOP isoduo_gmock_main)
   add_test(NAME linux_x11_clipboard_events COMMAND "${CMAKE_COMMAND}"
     "-DPROGRAM=$<TARGET_FILE:isoduo_linux_x11_clipboard_event_tests>" -P "${PROJECT_SOURCE_DIR}/tests/xvfb_session.cmake")
   set_tests_properties(linux_x11_clipboard_events PROPERTIES TIMEOUT 60)

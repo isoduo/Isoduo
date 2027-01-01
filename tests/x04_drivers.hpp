@@ -5,6 +5,7 @@
 #include "edit_form.hpp"
 #include "core_internal.hpp"
 #include <algorithm>
+#include <map>
 
 namespace x04 {
 // Text a painter drew that has no ink by nature: spaces and ideographic spaces only. A justified or distributed line draws a
@@ -19,11 +20,10 @@ inline std::vector<Entry> inventory(isoduo::Ui& ui) {
     std::vector<Entry> result;
     auto& state = isoduo::detail::access(ui);
     auto visit = [&](auto&& self, const isoduo::NodeRef& parent) -> void {
-        auto children = ui.semantics().children(parent);
-        if (!children) return;
-        for (const auto& ref : test::requireValue(children)) {
-            auto node = ui.semantics().get(ref);
-            if (!node) continue;
+        const auto children = test::requireValue(ui.semantics().children(parent));
+        for (const auto& ref : children) {
+            const auto node = ui.semantics().get(ref);
+            test::requireValue(node);
             const auto page = state.semanticPage(ref.id);
             if (!ref.item && test::requireValue(node).role != isoduo::Role::dialog && test::requireValue(node).role != isoduo::Role::tooltip)
                 result.push_back({page, state.layoutHandle(ref.id)});
@@ -33,10 +33,15 @@ inline std::vector<Entry> inventory(isoduo::Ui& ui) {
     visit(visit, {});
     // Drivers compare independently constructed fixtures by index; keep that order stable
     // even when the semantic tree's reading order changes with the arranged page.
-    const auto& components = state.components();
+    std::map<isoduo::Id, std::size_t> declarationOrder;
+    std::size_t nextOrdinal = 0;
+    state.readComponentsInOrder([&](const isoduo::detail::Component& component) {
+        declarationOrder.try_emplace(component.id, nextOrdinal++);
+    });
     auto ordinal = [&](const Entry& entry) {
         auto id = state.layoutId(entry.handle);
-        return std::find_if(components.begin(), components.end(), [&](const auto& c) { return id && c.id == *id; }) - components.begin();
+        const auto found = id ? declarationOrder.find(*id) : declarationOrder.end();
+        return found == declarationOrder.end() ? nextOrdinal : found->second;
     };
     std::stable_sort(result.begin(), result.end(), [&](const auto& a, const auto& b) { return ordinal(a) < ordinal(b); });
     return result;
@@ -46,14 +51,14 @@ inline std::vector<std::string> pages(editForm::Form& form) {
     std::vector<std::string> result;
     auto tabs = form.handles.tabs.describe();
     auto children = form.ui.semantics().children({test::requireValue(tabs).id});
-    if (children) for (const auto& ref : test::requireValue(children)) if (ref.item) result.push_back(ref.item->id);
+    for (const auto& ref : test::requireValue(children)) if (ref.item) result.push_back(ref.item->id);
     return result;
 }
 inline std::optional<isoduo::ComponentSnapshot> describe(const isoduo::ComponentHandle& value) {
     return std::visit([](const auto& handle) -> std::optional<isoduo::ComponentSnapshot> {
         using T = std::decay_t<decltype(handle)>;
         if constexpr (std::is_same_v<T, std::monostate>) return std::nullopt;
-        else return handle.describe().value;
+        else return test::requireValue(handle.describe());  // empty only for no handle, never for a failed query
     }, value);
 }
 inline const isoduo::Placement* placement(const isoduo::Frame& frame, const isoduo::ComponentHandle& value) {

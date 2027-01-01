@@ -145,6 +145,7 @@ using VariantPtr = std::unique_ptr<GVariant, decltype(&g_variant_unref)>;
 
 enum class CallKind { text, itemCount };
 struct CallOutcome {
+    bool connected = false;  // false: the call was never sent, which says nothing about the bridge
     bool ok = false;
     std::string text;
 };
@@ -158,6 +159,7 @@ CallOutcome syncCall(const char* address, const char* destination, const char* p
     BusPtr bus(g_dbus_connection_new_for_address_sync(address,
         GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
         nullptr, nullptr, nullptr), g_object_unref);
+    outcome.connected = bool(bus);
     if (bus) {
         GError* error = nullptr;
         VariantPtr reply(g_dbus_connection_call_sync(bus.get(), destination, path, iface, method, nullptr, replyType,
@@ -356,6 +358,10 @@ int runAtSpiAfterFree() {
         std::cerr << "Queued calls did not complete after the bridge was destroyed\n";
         return 4;
     }
+    if (!queuedIntrospect.connected || !queuedCache.connected) {
+        std::cerr << "A queued call was never sent\n";
+        return 4;
+    }
     if ((queuedIntrospect.ok && queuedIntrospect.text.find("org.a11y.atspi.Accessible") != std::string::npos) ||
         (queuedCache.ok && queuedCache.text != "0")) {
         std::cerr << "A queued call still reached the destroyed bridge\n";
@@ -371,7 +377,7 @@ int runAtSpiAfterFree() {
     });
     const bool freshFinished = pumpContextUntil(context, [&] { return freshDone.load(); }, 8s);
     freshThread.join();
-    if (!freshFinished) {
+    if (!freshFinished || !freshIntrospect.connected) {
         std::cerr << "A call sent after destruction did not complete\n";
         return 4;
     }
@@ -427,7 +433,7 @@ int runAtSpiDestroyedInCallback(std::string_view entry) {
         });
         const bool finished = pumpContextUntil(context, [&] { return done.load(); }, 20s);
         client.join();
-        if (!finished) return 4;
+        if (!finished || !reply.connected) return 4;
         if (reply.ok) {
             std::cerr << "The destroyed bridge answered the call\n";
             return 5;
@@ -479,7 +485,7 @@ int runTextFixture(bool headless) {
     return 0;
 }
 
-int runFixture(std::string mode) {
+int runFixture(std::string mode, std::string_view protocol = {}) {
     const bool enabled = mode != "disabled";
     const bool injectFailure = mode == "renderer-failure";
     const std::string prefix = enabled ? "fixture." : "private.";
@@ -628,6 +634,13 @@ int runFixture(std::string mode) {
     }, scroll, config, injectFailure ? &hooks : nullptr);
     if (!created.desktop) return 2;
     host = created.desktop.get();
+    if (!protocol.empty()) {
+        const auto expected = protocol == "x11" ? DesktopBackendKind::x11 : DesktopBackendKind::wayland;
+        if (!host->nativeWindow() || host->nativeWindow()->backend != expected) {
+            std::cerr << "Unexpected accessibility fixture backend\n";
+            return 7;
+        }
+    }
     if (host->setTitle(u"Invalid\nTitle").status != Status::invalidValue) return 3;
     Status status{};
     std::thread worker([&] { status = host->setTitle(u"Wrong thread").status; });
@@ -652,7 +665,7 @@ int main(int argc, char** argv) {
     if (mode == "atspi-destroyed-in-callback") return runAtSpiDestroyedInCallback(argc > 2 ? argv[2] : "");
     if (mode == "text-boundaries" || mode == "text-boundaries-headless")
         return runTextFixture(mode == "text-boundaries-headless");
-    if (mode != "dual") return runFixture(mode);
+    if (mode != "dual") return runFixture(mode, argc > 2 ? argv[2] : "");
     // Each host runs on its own UI thread, with both windows alive in one process.
     std::jthread disabled([] {
         if (const int status = runFixture("disabled")) std::exit(status);

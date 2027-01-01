@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include <gtest/gtest.h>
 #include "fake_measure.hpp"
 #include "isoduo/diagnostics.hpp"
 #include "isoduo/layout.hpp"
@@ -1172,7 +1173,7 @@ void dropdownCreationNamesTheOperation() {
     refused({.id = "spaced", .lineSpacing = 2.0}, dropdownItems,
             "config has invalid text alignment, justification, or spacing");
     refused({.id = "twice"}, {dropdownItems.front(), dropdownItems.front()}, "items must have distinct nonempty IDs");
-    check(!ui->semantics().get({"twice"}), "A refused creation adds nothing");
+    check(ui->semantics().get({"twice"}).status == Status::notFound, "A refused creation adds nothing");
     check(!ui->stopReason(), "A refused creation does not stop the UI");
 }
 
@@ -3710,6 +3711,39 @@ void arrangeClassifiesCustomMeasurement() {
 }
 }
 
+// Whichever allocation of a connection fails, the subscription it made is canceled, at the latest with the UI. A source
+// may also have nothing to cancel.
+void failedConnectionStillCancelsItsSubscription(bool cancelable) {
+    for (const bool display : {false, true}) {
+        [[maybe_unused]] bool afterSubscribing = false;
+        for (int allowed = 0;; ++allowed) {
+            int subscribed = 0, canceled = 0;
+            const std::function<void()> cancel = cancelable ? std::function<void()>([&] { ++canceled; }) : nullptr;
+            const auto subscribe = [&](std::function<void()>) { ++subscribed; return cancel; };
+            auto ui = test::createUi();
+            const auto label = test::requireValue(ui->addLabel({.id = "label"}));
+            const auto checkbox = test::requireValue(ui->addCheckbox({.id = "field"}));
+            Source<std::u16string> text{[] { return std::u16string(u"Ready"); }, subscribe};
+            Source<bool> choice{[] { return true; }, subscribe};
+            const auto result = [&] {
+                RejectAllocations reject(allowed, true);
+                return display ? label.connectSource(std::move(text)) : checkbox.connectSource(std::move(choice));
+            }();
+            const bool rejected = rejectedAllocations > 0;
+            if (rejected && !result && subscribed == 1) afterSubscribing = true;
+            ui.reset();
+            check(canceled == (cancelable ? subscribed : 0), "Every subscription is canceled once");
+            if (!rejected) {
+                check(bool(result) && subscribed == 1, "The connection succeeds without a failure");
+                break;
+            }
+        }
+#ifdef __GLIBCXX__  // other libraries may publish the subscription without allocating
+        check(afterSubscribing, "An allocation fails after the source was subscribed");
+#endif
+    }
+}
+
 void synchronousSourceStopEndsFieldAction(bool replacingSource) {
     std::function<void()> changed;
     int oldDisconnects = 0;
@@ -3827,153 +3861,453 @@ void listPreflightUsesNotifiedSelection() {
     check(bool(list.setItems({})) && reads == 1, "Allow replacing unselected items using the refreshed selection");
 }
 
-int main() {
+
+TEST(public_api_failure, Checked_query_access) {
+    queryAccessChecksStatusAndPresence();
+}
+
+TEST(public_api_failure, Checked_semantic_subscription) {
+    semanticSubscriptionReportsFailure();
+}
+
+TEST(public_api_failure, Typed_stale_selection_diagnostics) {
+    typedSelectionReportsStaleOptions();
+}
+
+TEST(public_api_failure, Checkbox_usage_errors_change_nothing) {
+    checkboxUsageErrorsChangeNothing();
+}
+
+TEST(public_api_failure, Checkbox_channels_accept_and_refuse_alike) {
+    checkboxChannelsAcceptAndRefuseAlike();
+}
+
+TEST(public_api_failure, Checkbox_creation_names_the_operation) {
+    checkboxCreationNamesTheOperation();
+}
+
+TEST(public_api_failure, Tabs_usage_errors_change_nothing) {
+    pagedUsageErrorsChangeNothing<TabsHandle>();
+}
+
+TEST(public_api_failure, Tabs_channels_accept_and_refuse_alike) {
+    pagedChannelsAcceptAndRefuseAlike<TabsHandle>();
+}
+
+TEST(public_api_failure, Tabs_creation_names_the_operation) {
+    tabsCreationNamesTheOperation();
+}
+
+TEST(public_api_failure, Navigation_list_usage_errors_change_nothing) {
+    pagedUsageErrorsChangeNothing<NavigationListHandle>();
+}
+
+TEST(public_api_failure, Navigation_list_channels_accept_and_refuse_alike) {
+    pagedChannelsAcceptAndRefuseAlike<NavigationListHandle>();
+}
+
+TEST(public_api_failure, Navigation_list_creation_names_the_operation) {
+    navigationListCreationNamesTheOperation();
+}
+
+TEST(public_api_failure, Label_usage_errors_change_nothing) {
+    labelUsageErrorsChangeNothing();
+}
+
+TEST(public_api_failure, Label_channels_accept_and_refuse_alike) {
+    labelChannelsAcceptAndRefuseAlike();
+}
+
+TEST(public_api_failure, Label_owner_operations_and_unoffered_verbs) {
+    labelOwnerOperationsAndUnofferedVerbs();
+}
+
+TEST(public_api_failure, Label_creation_names_the_operation) {
+    labelCreationNamesTheOperation();
+}
+
+TEST(public_api_failure, Slider_usage_errors_change_nothing) {
+    sliderUsageErrorsChangeNothing();
+}
+
+TEST(public_api_failure, Slider_channels_accept_and_refuse_alike) {
+    sliderChannelsAcceptAndRefuseAlike();
+}
+
+TEST(public_api_failure, Slider_creation_names_the_operation) {
+    sliderCreationNamesTheOperation();
+}
+
+TEST(public_api_failure, Progress_usage_errors_change_nothing) {
+    progressUsageErrorsChangeNothing();
+}
+
+TEST(public_api_failure, Progress_channels_answer_from_the_table) {
+    progressChannelsAnswerFromTheTable();
+}
+
+TEST(public_api_failure, Progress_creation_names_the_operation) {
+    progressCreationNamesTheOperation();
+}
+
+TEST(public_api_failure, Progress_internal_failure_names_the_operation) {
+    progressInternalFailureNamesTheOperation();
+}
+
+TEST(public_api_failure, Radio_usage_errors_change_nothing) {
+    radioUsageErrorsChangeNothing();
+}
+
+TEST(public_api_failure, Radio_channels_accept_and_refuse_alike) {
+    radioChannelsAcceptAndRefuseAlike();
+}
+
+TEST(public_api_failure, Radio_creation_names_the_operation) {
+    radioCreationNamesTheOperation();
+}
+
+TEST(public_api_failure, Dropdown_usage_errors_change_nothing) {
+    dropdownUsageErrorsChangeNothing();
+}
+
+TEST(public_api_failure, Dropdown_channels_accept_and_refuse_alike) {
+    dropdownChannelsAcceptAndRefuseAlike();
+}
+
+TEST(public_api_failure, Dropdown_creation_names_the_operation) {
+    dropdownCreationNamesTheOperation();
+}
+
+TEST(public_api_failure, List_usage_errors_change_nothing) {
+    listUsageErrorsChangeNothing();
+}
+
+TEST(public_api_failure, List_channels_accept_and_refuse_alike) {
+    listChannelsAcceptAndRefuseAlike();
+}
+
+TEST(public_api_failure, List_creation_names_the_operation) {
+    listCreationNamesTheOperation();
+}
+
+TEST(public_api_failure, Button_usage_errors_change_nothing) {
+    buttonUsageErrorsChangeNothing();
+}
+
+TEST(public_api_failure, Button_channels_accept_and_refuse_alike) {
+    buttonChannelsAcceptAndRefuseAlike();
+}
+
+TEST(public_api_failure, Button_creation_names_the_operation) {
+    buttonCreationNamesTheOperation();
+}
+
+TEST(public_api_failure, Drawing_area_typed_channel) {
+    drawingTypedChannelAcceptsAndRefuses();
+}
+
+TEST(public_api_failure, Drawing_area_semantic_channel) {
+    drawingSemanticChannelOffersNoOperation();
+}
+
+TEST(public_api_failure, Drawing_area_creation_names_the_operation) {
+    drawingCreationNamesTheOperation();
+}
+
+TEST(public_api_failure, Text_field_usage_errors_change_nothing) {
+    textFieldUsageErrorsChangeNothing();
+}
+
+TEST(public_api_failure, Text_field_channels_accept_and_refuse_alike) {
+    textFieldChannelsAcceptAndRefuseAlike();
+}
+
+TEST(public_api_failure, Text_field_configuration_answers_from_the_table) {
+    textFieldConfigurationAnswersFromTheTable();
+}
+
+TEST(public_api_failure, Text_field_creation_names_the_operation) {
+    textFieldCreationNamesTheOperation();
+}
+
+TEST(public_api_failure, Text_field_editing_channels_accept_and_refuse_alike) {
+    textFieldEditingChannelsAcceptAndRefuseAlike();
+}
+
+TEST(public_api_failure, Text_field_style_channels_accept_and_refuse_alike) {
+    textFieldStyleChannelsAcceptAndRefuseAlike();
+}
+
+TEST(public_api_failure, Text_field_colors_answer_from_the_table) {
+    textFieldColorsAnswerFromTheTable();
+}
+
+TEST(public_api_failure, Text_field_view_usage_errors_change_nothing) {
+    textFieldViewUsageErrorsChangeNothing();
+}
+
+TEST(public_api_failure, Text_field_view_channels_accept_and_refuse_alike) {
+    textFieldViewChannelsAcceptAndRefuseAlike();
+}
+
+TEST(public_api_failure, Rejected_operations_skip_semantic_capture) {
+    rejectedOperationsSkipSemanticCapture();
+}
+
+TEST(public_api_failure, Context_menu_internal_failure_names_the_operation) {
+    contextMenuInternalFailureNamesTheOperation();
+}
+
+TEST(public_api_failure, List_preflight_uses_notified_selection) {
+    listPreflightUsesNotifiedSelection();
+}
+
+TEST(public_api_failure, Source_stop_ends_synchronous_confirmation) {
+    synchronousSourceStopEndsFieldAction(false);
+}
+
+TEST(public_api_failure, Source_stop_ends_synchronous_replacement) {
+    synchronousSourceStopEndsFieldAction(true);
+}
+
+TEST(public_api_failure, Source_stop_ends_queued_retirements) {
+    stopDuringRetirementSkipsQueuedUnsubscribe();
+}
+
+TEST(public_api_failure, Validated_operation_rechecks_the_target_after_capture) {
+    validatedOperationRechecksTargetAfterCapture();
+}
+
+TEST(public_api_failure, Explicit_disconnection_callback_failure) {
+    explicitDisconnectionContainsCallbackFailure();
+}
+
+TEST(public_api_failure, Nonallocating_menu_hit) {
+    menuHitDoesNotAllocate();
+}
+
+TEST(public_api_failure, Nonallocating_palette_inspection) {
+    paletteInspectionDoesNotAllocate();
+}
+
+TEST(public_api_failure, Standalone_appearance_callback_failure) {
+    appearanceDirectlyContainsCallbackFailure();
+}
+
+TEST(public_api_failure, Custom_appearance_failure_during_arrange) {
+    arrangeClassifiesCustomAppearance();
+}
+
+TEST(public_api_failure, Allocation_free_frame_lookup) {
+    frameFindDoesNotCopyTheHandle();
+}
+
+TEST(public_api_failure, Clipboard_default_and_custom_callbacks) {
+    clipboardDefaultsContainExceptions();
+}
+
+TEST(public_api_failure, Invalid_visible_composition) {
+    visibleEditTextRejectsInvalidComposition();
+}
+
+TEST(public_api_failure, Standalone_measurement_failure) {
+    standaloneMeasurementReturnsFailure();
+}
+
+TEST(public_api_failure, Custom_measurement_failure_during_arrange) {
+    arrangeClassifiesCustomMeasurement();
+}
+
+TEST(public_api_failure_allocation, UI_allocation_failure) {
+    creationReturnsFailureWithoutAllocating();
+}
+
+TEST(public_api_failure_allocation, Drawing_configuration_allocation_failure) {
+    drawingConfigFailureStaysInsideCreation();
+}
+
+TEST(public_api_failure_allocation, Navigation_list_creation_allocation_failures) {
+    navigationCreationContainsAllocationFailures();
+}
+
+TEST(public_api_failure_allocation, Removed_label_query_allocation_failures) {
+    removedLabelQueryContainsAllocationFailures();
+}
+
+TEST(public_api_failure_allocation, Tabs_activate_allocation_failures) {
+    pageActionContainsAllocationFailures<TabsHandle, PageAction::choose>();
+}
+
+TEST(public_api_failure_allocation, Tabs_focus_allocation_failures) {
+    pageActionContainsAllocationFailures<TabsHandle, PageAction::focus>();
+}
+
+TEST(public_api_failure_allocation, Tabs_enablePage_allocation_failures) {
+    pageActionContainsAllocationFailures<TabsHandle, PageAction::disable>();
+}
+
+TEST(public_api_failure_allocation, Tabs_addMember_allocation_failures) {
+    pageActionContainsAllocationFailures<TabsHandle, PageAction::addMember>();
+}
+
+TEST(public_api_failure_allocation, Navigation_list_select_allocation_failures) {
+    pageActionContainsAllocationFailures<NavigationListHandle, PageAction::choose>();
+}
+
+TEST(public_api_failure_allocation, Navigation_list_focus_allocation_failures) {
+    pageActionContainsAllocationFailures<NavigationListHandle, PageAction::focus>();
+}
+
+TEST(public_api_failure_allocation, Navigation_list_enablePage_allocation_failures) {
+    pageActionContainsAllocationFailures<NavigationListHandle, PageAction::disable>();
+}
+
+TEST(public_api_failure_allocation, Navigation_list_addMember_allocation_failures) {
+    pageActionContainsAllocationFailures<NavigationListHandle, PageAction::addMember>();
+}
+
+TEST(public_api_failure_allocation, Semantic_subscription_allocation_failure) {
+    semanticSubscriptionContainsAllocationFailure();
+}
+
+TEST(public_api_failure_allocation, Rich_write_preparation_is_internal) {
+    richWritePreparationIsInternal();
+}
+
+TEST(public_api_failure_allocation, Checkbox_internal_failure_names_the_operation) {
+    checkboxInternalFailureNamesTheOperation();
+    failedConnectionStillCancelsItsSubscription(true);
+    failedConnectionStillCancelsItsSubscription(false);
+}
+
+TEST(public_api_failure_allocation, Tabs_internal_failure_names_the_operation) {
+    pagedInternalFailureNamesTheOperation<TabsHandle>();
+}
+
+TEST(public_api_failure_allocation, Navigation_list_internal_failure_names_the_operation) {
+    pagedInternalFailureNamesTheOperation<NavigationListHandle>();
+}
+
+TEST(public_api_failure_allocation, Label_internal_failure_names_the_operation) {
+    labelInternalFailureNamesTheOperation();
+}
+
+TEST(public_api_failure_allocation, Slider_internal_failure_names_the_operation) {
+    sliderInternalFailureNamesTheOperation();
+}
+
+TEST(public_api_failure_allocation, Radio_internal_failure_names_the_operation) {
+    radioInternalFailureNamesTheOperation();
+}
+
+TEST(public_api_failure_allocation, Dropdown_internal_failure_names_the_operation) {
+    dropdownInternalFailureNamesTheOperation();
+}
+
+TEST(public_api_failure_allocation, List_internal_failure_names_the_operation) {
+    listInternalFailureNamesTheOperation();
+}
+
+TEST(public_api_failure_allocation, Button_internal_failure_names_the_operation) {
+    buttonInternalFailureNamesTheOperation();
+}
+
+TEST(public_api_failure_allocation, Drawing_area_internal_failure_names_the_operation) {
+    drawingInternalFailureNamesTheOperation();
+}
+
+TEST(public_api_failure_allocation, Text_field_internal_failure_names_the_operation) {
+    textFieldInternalFailureNamesTheOperation();
+}
+
+TEST(public_api_failure_allocation, Text_field_view_internal_failure_names_the_operation) {
+    textFieldViewInternalFailureNamesTheOperation();
+}
+
+TEST(public_api_failure_allocation, Source_notification_contains_framework_allocation_failure) {
+    std::function<void()> changed;
+    auto ui = test::createUi();
+    const auto text = test::requireValue(ui->addTextField({.id = "text"}));
+    bool inject = false;
+    int reads = 0;
+    const std::function<void()> ignoreDisconnect = [] {};
+    Source<std::u16string> textSource;
+    textSource.read = [&] {
+        ++reads;
+        std::u16string value(inject ? 256 : 128, u'a');
+        if (inject) allocationsBeforeFailure = 0;
+        return value;
+    };
+    textSource.subscribe = [&](std::function<void()> notification) {
+        changed = std::move(notification);
+        return ignoreDisconnect;
+    };
+    check(bool(text.connectSource(std::move(textSource))), "Connect an application text source");
+    inject = true;
+    {
+        RejectAllocations reject(-1, true);
+        changed();
+        check(rejectedAllocations == 1, "Reject allocation during the source notification");
+    }
+    check(ui->stopReason() && ui->stopReason()->kind == StopReasonKind::internalError,
+          "Framework failure during a source notification stops the UI");
+    const auto priorReads = reads;
+    changed();
+    check(reads == priorReads, "A stopped UI ignores source notifications");
+}
+
+TEST(public_api_failure_allocation, Paste_allocation_failure) {
+    pasteContainsAllocationFailure();
+}
+
+TEST(public_api_failure_allocation, Visible_composition_allocation_failure) {
+    compositionContainsAllocationFailure();
+}
+
+TEST(public_api_failure_allocation, Rich_text_style_allocation_failure) {
+    styleContainsAllocationFailure();
+}
+
+TEST(public_api_failure_allocation, Menu_ID_allocation_failure) {
+    menuIdsContainAllocationFailure();
+}
+
+TEST(public_api_failure_allocation, Palette_contrast_allocation_failure) {
+    paletteContrastContainsAllocationFailure();
+}
+
+TEST(public_api_failure_allocation, Nested_palette_failure_stays_with_its_UI) {
+    nestedPaletteFailureStaysWithItsUi();
+}
+
+#ifdef ISODUO_TEST_FONT_CATALOG
+TEST(public_api_failure_allocation, Font_catalog_and_resolution_allocation_failure) {
+    fontQueriesContainAllocationFailure();
+}
+
+#endif
+TEST(public_api_failure_allocation, Edit_session_visible_text_failure) {
+    visibleEditTextReportsAllocationFailure();
+}
+
+TEST(public_api_failure_allocation, Diagnostics_allocation_failure) {
+    diagnosticsAllocationFailureLeavesLogIntact();
+}
+
+TEST(public_api_failure_allocation, Wrapping_allocation_failure) {
+    wrappingContainsAllocationFailure();
+}
+
+TEST(public_api_failure_allocation, Layout_builder_allocation_failure) {
+    builderFailurePropagatesThroughComposition();
+}
+
+int main(int argc, char** argv) {
     std::set_terminate([] {
         std::fprintf(stderr, "Unexpected std::terminate in public API failure tests (%d rejected allocations)\n",
                      rejectedAllocations);
         std::_Exit(EXIT_FAILURE);
     });
-    const test::Case cases[] = {
-        {"Checked query access", queryAccessChecksStatusAndPresence},
-        {"Checked semantic subscription", semanticSubscriptionReportsFailure},
-        {"Typed stale selection diagnostics", typedSelectionReportsStaleOptions},
-        {"Checkbox usage errors change nothing", checkboxUsageErrorsChangeNothing},
-        {"Checkbox channels accept and refuse alike", checkboxChannelsAcceptAndRefuseAlike},
-        {"Checkbox creation names the operation", checkboxCreationNamesTheOperation},
-        {"Tabs usage errors change nothing", pagedUsageErrorsChangeNothing<TabsHandle>},
-        {"Tabs channels accept and refuse alike", pagedChannelsAcceptAndRefuseAlike<TabsHandle>},
-        {"Tabs creation names the operation", tabsCreationNamesTheOperation},
-        {"Navigation list usage errors change nothing", pagedUsageErrorsChangeNothing<NavigationListHandle>},
-        {"Navigation list channels accept and refuse alike", pagedChannelsAcceptAndRefuseAlike<NavigationListHandle>},
-        {"Navigation list creation names the operation", navigationListCreationNamesTheOperation},
-        {"Label usage errors change nothing", labelUsageErrorsChangeNothing},
-        {"Label channels accept and refuse alike", labelChannelsAcceptAndRefuseAlike},
-        {"Label owner operations and unoffered verbs", labelOwnerOperationsAndUnofferedVerbs},
-        {"Label creation names the operation", labelCreationNamesTheOperation},
-        {"Slider usage errors change nothing", sliderUsageErrorsChangeNothing},
-        {"Slider channels accept and refuse alike", sliderChannelsAcceptAndRefuseAlike},
-        {"Slider creation names the operation", sliderCreationNamesTheOperation},
-        {"Progress usage errors change nothing", progressUsageErrorsChangeNothing},
-        {"Progress channels answer from the table", progressChannelsAnswerFromTheTable},
-        {"Progress creation names the operation", progressCreationNamesTheOperation},
-        {"Progress internal failure names the operation", progressInternalFailureNamesTheOperation},
-        {"Radio usage errors change nothing", radioUsageErrorsChangeNothing},
-        {"Radio channels accept and refuse alike", radioChannelsAcceptAndRefuseAlike},
-        {"Radio creation names the operation", radioCreationNamesTheOperation},
-        {"Dropdown usage errors change nothing", dropdownUsageErrorsChangeNothing},
-        {"Dropdown channels accept and refuse alike", dropdownChannelsAcceptAndRefuseAlike},
-        {"Dropdown creation names the operation", dropdownCreationNamesTheOperation},
-        {"List usage errors change nothing", listUsageErrorsChangeNothing},
-        {"List channels accept and refuse alike", listChannelsAcceptAndRefuseAlike},
-        {"List creation names the operation", listCreationNamesTheOperation},
-        {"Button usage errors change nothing", buttonUsageErrorsChangeNothing},
-        {"Button channels accept and refuse alike", buttonChannelsAcceptAndRefuseAlike},
-        {"Button creation names the operation", buttonCreationNamesTheOperation},
-        {"Drawing area typed channel", drawingTypedChannelAcceptsAndRefuses},
-        {"Drawing area semantic channel", drawingSemanticChannelOffersNoOperation},
-        {"Drawing area creation names the operation", drawingCreationNamesTheOperation},
-        {"Text field usage errors change nothing", textFieldUsageErrorsChangeNothing},
-        {"Text field channels accept and refuse alike", textFieldChannelsAcceptAndRefuseAlike},
-        {"Text field configuration answers from the table", textFieldConfigurationAnswersFromTheTable},
-        {"Text field creation names the operation", textFieldCreationNamesTheOperation},
-        {"Text field editing channels accept and refuse alike", textFieldEditingChannelsAcceptAndRefuseAlike},
-        {"Text field style channels accept and refuse alike", textFieldStyleChannelsAcceptAndRefuseAlike},
-        {"Text field colors answer from the table", textFieldColorsAnswerFromTheTable},
-        {"Text field view usage errors change nothing", textFieldViewUsageErrorsChangeNothing},
-        {"Text field view channels accept and refuse alike", textFieldViewChannelsAcceptAndRefuseAlike},
-        {"Rejected operations skip semantic capture", rejectedOperationsSkipSemanticCapture},
-        {"Context menu internal failure names the operation", contextMenuInternalFailureNamesTheOperation},
-        {"List preflight uses notified selection", listPreflightUsesNotifiedSelection},
-        {"Source stop ends synchronous confirmation", [] { synchronousSourceStopEndsFieldAction(false); }},
-        {"Source stop ends synchronous replacement", [] { synchronousSourceStopEndsFieldAction(true); }},
-        {"Source stop ends queued retirements", stopDuringRetirementSkipsQueuedUnsubscribe},
-        {"Validated operation rechecks the target after capture", validatedOperationRechecksTargetAfterCapture},
-        {"Explicit disconnection callback failure", explicitDisconnectionContainsCallbackFailure},
-        {"Nonallocating menu hit", menuHitDoesNotAllocate},
-        {"Nonallocating palette inspection", paletteInspectionDoesNotAllocate},
-        {"Standalone appearance callback failure", appearanceDirectlyContainsCallbackFailure},
-        {"Custom appearance failure during arrange", arrangeClassifiesCustomAppearance},
-        {"Allocation-free frame lookup", frameFindDoesNotCopyTheHandle},
-        {"Clipboard default and custom callbacks", clipboardDefaultsContainExceptions},
-        {"Invalid visible composition", visibleEditTextRejectsInvalidComposition},
-        {"Standalone measurement failure", standaloneMeasurementReturnsFailure},
-        {"Custom measurement failure during arrange", arrangeClassifiesCustomMeasurement},
-    };
-    const test::Case allocationCases[] = {
-        {"UI allocation failure", creationReturnsFailureWithoutAllocating},
-        {"Drawing configuration allocation failure", drawingConfigFailureStaysInsideCreation},
-        {"Navigation list creation allocation failures", navigationCreationContainsAllocationFailures},
-        {"Removed label query allocation failures", removedLabelQueryContainsAllocationFailures},
-        {"Tabs activate allocation failures", pageActionContainsAllocationFailures<TabsHandle, PageAction::choose>},
-        {"Tabs focus allocation failures", pageActionContainsAllocationFailures<TabsHandle, PageAction::focus>},
-        {"Tabs enablePage allocation failures", pageActionContainsAllocationFailures<TabsHandle, PageAction::disable>},
-        {"Tabs addMember allocation failures", pageActionContainsAllocationFailures<TabsHandle, PageAction::addMember>},
-        {"Navigation list select allocation failures",
-         pageActionContainsAllocationFailures<NavigationListHandle, PageAction::choose>},
-        {"Navigation list focus allocation failures",
-         pageActionContainsAllocationFailures<NavigationListHandle, PageAction::focus>},
-        {"Navigation list enablePage allocation failures",
-         pageActionContainsAllocationFailures<NavigationListHandle, PageAction::disable>},
-        {"Navigation list addMember allocation failures",
-         pageActionContainsAllocationFailures<NavigationListHandle, PageAction::addMember>},
-        {"Semantic subscription allocation failure", semanticSubscriptionContainsAllocationFailure},
-        {"Rich write preparation is internal", richWritePreparationIsInternal},
-        {"Checkbox internal failure names the operation", checkboxInternalFailureNamesTheOperation},
-        {"Tabs internal failure names the operation", pagedInternalFailureNamesTheOperation<TabsHandle>},
-        {"Navigation list internal failure names the operation",
-         pagedInternalFailureNamesTheOperation<NavigationListHandle>},
-        {"Label internal failure names the operation", labelInternalFailureNamesTheOperation},
-        {"Slider internal failure names the operation", sliderInternalFailureNamesTheOperation},
-        {"Radio internal failure names the operation", radioInternalFailureNamesTheOperation},
-        {"Dropdown internal failure names the operation", dropdownInternalFailureNamesTheOperation},
-        {"List internal failure names the operation", listInternalFailureNamesTheOperation},
-        {"Button internal failure names the operation", buttonInternalFailureNamesTheOperation},
-        {"Drawing area internal failure names the operation", drawingInternalFailureNamesTheOperation},
-        {"Text field internal failure names the operation", textFieldInternalFailureNamesTheOperation},
-        {"Text field view internal failure names the operation", textFieldViewInternalFailureNamesTheOperation},
-        {"Source notification contains framework allocation failure", [] {
-            std::function<void()> changed;
-            auto ui = test::createUi();
-            const auto text = test::requireValue(ui->addTextField({.id = "text"}));
-            bool inject = false;
-            int reads = 0;
-            check(bool(text.connectSource({[&] {
-                ++reads;
-                std::u16string value(inject ? 256 : 128, u'a');
-                if (inject) allocationsBeforeFailure = 0;
-                return value;
-            }, [&](std::function<void()> notification) {
-                changed = std::move(notification);
-                return [] {};
-            }})), "Connect an application text source");
-            inject = true;
-            {
-                RejectAllocations reject(-1, true);
-                changed();
-                check(rejectedAllocations == 1, "Reject allocation during the source notification");
-            }
-            check(ui->stopReason() && ui->stopReason()->kind == StopReasonKind::internalError,
-                  "Framework failure during a source notification stops the UI");
-            const auto priorReads = reads;
-            changed();
-            check(reads == priorReads, "A stopped UI ignores source notifications");
-        }},
-        {"Paste allocation failure", pasteContainsAllocationFailure},
-        {"Visible composition allocation failure", compositionContainsAllocationFailure},
-        {"Rich text style allocation failure", styleContainsAllocationFailure},
-        {"Menu ID allocation failure", menuIdsContainAllocationFailure},
-        {"Palette contrast allocation failure", paletteContrastContainsAllocationFailure},
-        {"Nested palette failure stays with its UI", nestedPaletteFailureStaysWithItsUi},
-#ifdef ISODUO_TEST_FONT_CATALOG
-        {"Font catalog and resolution allocation failure", fontQueriesContainAllocationFailure},
-#endif
-        {"Edit session visible text failure", visibleEditTextReportsAllocationFailure},
-        {"Diagnostics allocation failure", diagnosticsAllocationFailureLeavesLogIntact},
-        {"Wrapping allocation failure", wrappingContainsAllocationFailure},
-        {"Layout builder allocation failure", builderFailurePropagatesThroughComposition},
-    };
-    int result = test::run("Public API allocation failure", allocationCases);
-    test::checks = 0;
-    result |= test::run("Public API failure", cases);
-    return result;
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }

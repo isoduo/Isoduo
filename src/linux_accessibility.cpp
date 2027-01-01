@@ -258,8 +258,8 @@ struct LinuxAccessibility::Impl : std::enable_shared_from_this<Impl> {
     Query<NodeSnapshot> snapshot(unsigned id) {
         auto entry = nodes.find(id);
         if (entry == nodes.end()) return {Status::notFound, {}, {}};
-        auto node = ui.semantics().get(entry->second.ref);
-        if (node && node.get()->instance == entry->second.instance) return node;
+        auto node = detail::SemanticPanel::getExisting(ui, entry->second.ref, entry->second.instance);
+        if (node) return node;
         return {Status::notFound, {}, {}};
     }
     GVariant* reference(std::optional<unsigned> id) const {
@@ -454,7 +454,7 @@ struct LinuxAccessibility::Impl : std::enable_shared_from_this<Impl> {
             auto number = g_variant_get_double(value);
             if (std::isfinite(number) && std::trunc(number) == number &&
                 number >= std::numeric_limits<int>::min() && number <= std::numeric_limits<int>::max() && node) {
-                auto result = self.ui.semantics().perform(node.get()->ref, Verb::setValue, static_cast<int>(number));
+                auto result = detail::SemanticPanel::performExisting(self.ui, node.get()->ref, node.get()->instance, Verb::setValue, static_cast<int>(number));
                 if (result) return TRUE;
                 g_set_error_literal(error, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, wireText(result.message).c_str());
                 return FALSE;
@@ -546,8 +546,8 @@ GVariant* LinuxAccessibility::Impl::method(unsigned id, std::string_view iface, 
     }
     if (iface == "Component") return component(id, node, name, args);
     if (!node) return nullptr;
-    const auto perform = [&](Verb verb, const NodeRef& ref, Argument argument = {}) {
-        return g_variant_new("(b)", bool(ui.semantics().perform(ref, verb, std::move(argument))));
+    const auto perform = [&](Verb verb, const NodeSnapshot& target, Argument argument = {}) {
+        return g_variant_new("(b)", bool(detail::SemanticPanel::performExisting(ui, target.ref, target.instance, verb, std::move(argument))));
     };
     if (iface == "Action") {
         auto available = actions(*node);
@@ -562,7 +562,7 @@ GVariant* LinuxAccessibility::Impl::method(unsigned id, std::string_view iface, 
         const int index = integer(args);
         if (index < 0 || static_cast<std::size_t>(index) >= available.size())
             return name == "DoAction" ? g_variant_new("(b)", false) : g_variant_new("(s)", "");
-        if (name == "DoAction") return perform(available[index].verb, node->ref);
+        if (name == "DoAction") return perform(available[index].verb, *node);
         if (name == "GetKeyBinding") return g_variant_new("(s)", binding.c_str());
         return g_variant_new("(s)", available[index].name);
     }
@@ -573,12 +573,12 @@ GVariant* LinuxAccessibility::Impl::method(unsigned id, std::string_view iface, 
         auto child = at(children(id), integer(args));
         auto target = child ? snapshot(*child) : Query<NodeSnapshot>{};
         if (name == "SelectChild")
-            return target ? perform(Verb::select, target.get()->ref) : g_variant_new("(b)", false);
+            return target ? perform(Verb::select, *target.get()) : g_variant_new("(b)", false);
         if (name == "IsChildSelected") return g_variant_new("(b)", target && target.get()->selected);
     }
     if (iface == "Text") return text(*node, id, name, args);
     if (iface == "EditableText" && name == "SetTextContents")
-        return perform(Verb::setValue, node->ref, utf16FromUtf8(string(args)));
+        return perform(Verb::setValue, *node, utf16FromUtf8(string(args)));
     return nullptr;
 }
 
@@ -714,7 +714,7 @@ std::optional<Rect> LinuxAccessibility::Impl::bounds(unsigned id, const NodeSnap
 }
 GVariant* LinuxAccessibility::Impl::component(unsigned id, const NodeSnapshot* node, std::string_view name, GVariant* args) {
     if (name == "GrabFocus")
-        return g_variant_new("(b)", node && bool(ui.semantics().perform(node->ref, Verb::focus)));
+        return g_variant_new("(b)", node && bool(detail::SemanticPanel::performExisting(ui, node->ref, node->instance, Verb::focus)));
     if (name == "GetAlpha") return g_variant_new("(d)", 1.0);
     if (name == "GetLayer") {
         if (id == window) return g_variant_new("(u)", 7u);
@@ -857,8 +857,9 @@ void LinuxAccessibility::Impl::observe(const SemanticEvent& event) {
         state(id, "showing", event.kind == SemanticEventKind::menuOpened);
         return;
     }
-    auto node = ui.semantics().get(event.ref);
-    if (!node || node.get()->instance != event.instance) return;
+    if (!event.instance) return;
+    auto node = detail::SemanticPanel::getExisting(ui, event.ref, *event.instance);
+    if (!node) return;
     const auto id = std::optional{idOf(*node.get())};
     switch (event.kind) {
     case SemanticEventKind::focusChanged:
@@ -895,8 +896,10 @@ void LinuxAccessibility::Impl::observe(const SemanticEvent& event) {
         else if (property == "selected") {
             state(*id, "selected", node.get()->selected);
             if (node.get()->role == Role::radioOption) state(*id, "checked", node.get()->selected);
-            if (auto owner = ui.semantics().get({node.get()->ref.id}); owner && node.get()->ref.item)
-                signal(idOf(*owner.get()), objectEvents, "SelectionChanged");
+            if (node.get()->ref.item) {
+                auto owner = detail::SemanticPanel::getExisting(ui, {node.get()->ref.id}, node.get()->instance);
+                if (owner) signal(idOf(*owner.get()), objectEvents, "SelectionChanged");
+            }
         } else if (property == "expanded") {
             state(*id, "expanded", node.get()->expanded);
             layoutPending = true;
@@ -1171,7 +1174,7 @@ GVariant* LinuxAccessibility::Impl::text(const NodeSnapshot& node, unsigned id, 
     };
     const auto select = [&](int start, int end) {
         return g_variant_new("(b)", offsets.valid(start) && offsets.valid(end) &&
-            bool(ui.semantics().perform(node.ref, Verb::select, Selection{offsets.units(start), offsets.units(end)})));
+            bool(detail::SemanticPanel::performExisting(ui, node.ref, node.instance, Verb::select, Selection{offsets.units(start), offsets.units(end)})));
     };
     if (name == "GetNSelections") return g_variant_new("(i)", hasSelection ? 1 : 0);
     if (name == "GetSelection") {
@@ -1189,8 +1192,8 @@ GVariant* LinuxAccessibility::Impl::text(const NodeSnapshot& node, unsigned id, 
     if (name == "SetCaretOffset") return select(integer(args), integer(args));
 
     const auto* placement = node.hidden ? nullptr : findPlacement(frame, node.ref.id);
-    const auto* edit = SemanticPanel(access(ui)).edit(node.ref.id);
-    const auto* composition = edit && edit->composing ? edit : nullptr;
+    const auto edit = SemanticPanel(access(ui)).edit(node.ref.id);
+    const auto* composition = edit && edit->composing ? &*edit : nullptr;
     if (name == "GetOffsetAtPoint") {
         auto shift = origin(id, natural(args, 2));
         if (!shift || !placement) return g_variant_new("(i)", -1);
@@ -1225,7 +1228,7 @@ GVariant* LinuxAccessibility::Impl::text(const NodeSnapshot& node, unsigned id, 
         const auto type = natural(args, 2);
         if (type == 1 || type == 3) target = last >= view.visible ? last - view.visible + 1 : 0;
         if (type > 6) return g_variant_new("(b)", false);
-        return g_variant_new("(b)", bool(ui.semantics().perform(node.ref, Verb::scroll, static_cast<int>(target))));
+        return g_variant_new("(b)", bool(detail::SemanticPanel::performExisting(ui, node.ref, node.instance, Verb::scroll, static_cast<int>(target))));
     }
 
     if (name == "GetText") {

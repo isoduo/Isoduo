@@ -1,4 +1,5 @@
 include_guard()
+include("${CMAKE_CURRENT_LIST_DIR}/StressPromotion.cmake")
 
 function(verification_exception out id preset)
   if(id STREQUAL "package_cross_compiler" AND
@@ -61,7 +62,6 @@ function(plan_check id group preset impact)
 endfunction()
 
 function(verification_plan)
-  set(groups core static-analysis windows linux rendering package-consumer)
   set(proposed "")
   set(checks "")
   set(table "")
@@ -107,6 +107,7 @@ function(verification_impacts)
 endfunction()
 
 function(verification_inventory)
+  set(groups core static-analysis windows linux rendering package-consumer)
   if(actual STREQUAL "full")
     ordinary_checks()
   endif()
@@ -116,8 +117,11 @@ function(verification_inventory)
     plan_check(source_tar_gz package-consumer linux-clang-release-core archive archive)
   endif()
 
-  # Candidate entries are supplied separately until stress checks are enabled.
+  # A release candidate lists both stress suites unless the caller names others.
   if(mode STREQUAL "release-candidate")
+    if(NOT DEFINED CANDIDATE_CHECKS)
+      stress_candidate_checks(CANDIDATE_CHECKS)
+    endif()
     foreach(entry IN LISTS CANDIDATE_CHECKS)
       if(NOT entry MATCHES "^([a-z0-9_-]+):([a-z-]+):((windows|linux)-[a-z-]+):(required|trial)$" OR
          NOT CMAKE_MATCH_2 IN_LIST groups)
@@ -126,7 +130,14 @@ function(verification_inventory)
       plan_check("${CMAKE_MATCH_1}" "${CMAKE_MATCH_2}" "${CMAKE_MATCH_3}" candidate candidate-only "${CMAKE_MATCH_5}")
     endforeach()
   endif()
-  return(PROPAGATE proposed checks table)
+  return(PROPAGATE groups proposed checks table)
+endfunction()
+
+function(linux_display_independent_checks out)
+  set(${out} linux_fonts linux_preferences linux_desktop_startup linux_keys x11_ime wayland_ime
+    linux_render_verify_args linux_demo_perf_report settings_startup_linux
+    host_session host_session_frame host_session_pointer
+    host_session_scrolling PARENT_SCOPE)
 endfunction()
 
 function(ordinary_checks)
@@ -136,6 +147,8 @@ function(ordinary_checks)
   # such as render_boundary and include_boundary, even for platform edits.
   plan_check(primary_core core linux-clang-release-core core)
   plan_check(remaining_core core linux-clang-release-core core)
+  plan_check(sanitizers linux linux-clang-sanitizers linux)
+  plan_check(thread_sanitizer linux linux-clang-tsan linux ordinary trial)
   foreach(preset IN ITEMS linux-clang-release-core linux-gcc-release-core windows-clang-cl-release-core
                           windows-clang-cl-debug-core windows-cl-release-core)
     plan_check(static_analysis static-analysis "${preset}" analysis)
@@ -152,9 +165,13 @@ function(ordinary_checks)
     endforeach()
   endforeach()
 
+  linux_display_independent_checks(display_independent)
   foreach(preset IN ITEMS linux-clang-release linux-gcc-release)
     plan_check(static_analysis static-analysis "${preset}" linux)
-    foreach(id IN ITEMS desktop_build linux_x11_events wayland_window linux_x11_clipboard_events
+    foreach(id IN ITEMS linux_lifecycle linux_atspi linux_clipboard_transfer linux_renderer_session linux_focus_layout)
+      plan_check("${id}" linux "${preset}" linux ordinary trial)
+    endforeach()
+    foreach(id IN ITEMS desktop_build linux_atspi_inventory ${display_independent} linux_x11_events wayland_window linux_x11_clipboard_events
                         wayland_clipboard_events linux_x11_clipboard_repaint wayland_clipboard_repaint)
       plan_check("${id}" linux "${preset}" linux)
     endforeach()
@@ -167,10 +184,16 @@ function(ordinary_checks)
     plan_check(vulkan_no_driver rendering "${preset}" windows-vulkan)
     plan_check(renderer_failure rendering "${preset}" windows-opengl)
     plan_check(vulkan rendering "${preset}" windows-vulkan)
+    plan_check(windows_diagnostic_trial windows "${preset}" windows ordinary trial)
   endforeach()
   plan_check(vulkan_no_loader rendering windows-clang-cl-release windows-vulkan)
   plan_check(exception_checks static-analysis windows-clang-cl-release windows)
-  plan_check(uia_trial windows windows-clang-cl-release windows ordinary trial)
+  # Trials stay visible without joining the required set.
+  foreach(id IN ITEMS uia_trial default_settings_trial demo_interaction_trial pointer_trial
+                      axe_windows_trial pr03_font_trial)
+    plan_check("${id}" windows windows-clang-cl-release windows ordinary trial)
+  endforeach()
+  plan_check(pr04_gallery_trial rendering windows-clang-cl-release windows ordinary trial)
   foreach(id IN ITEMS desktop host_native demo_settings_smoke uia)
     plan_check("${id}" windows windows-clang-cl-release windows)
   endforeach()

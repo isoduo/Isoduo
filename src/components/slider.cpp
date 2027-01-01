@@ -30,17 +30,30 @@ template <> struct TypeModule<SliderHandle> {
     struct State final : FieldInstance<SliderConnection> {
         std::optional<int> heading;
     };
-    static const SliderConnection* connection(const ComponentRead& c) {
-        const auto* state = c.state<State>();
-        return state ? &state->connection : nullptr;
+    struct Draft {
+        SliderRange range;
+        int value;
+        bool conflict;
+        bool writable;
+        bool confirmed;
+        std::shared_ptr<const void> installation;
+    };
+    static std::optional<Draft> draft(const ComponentRead& c) {
+        std::optional<Draft> result;
+        const bool groupWrite = c.hasGroupWriteTiming();
+        c.inspectInstance("Slider: inspect draft", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            if (const auto* state = instance.state<State>()) {
+                const auto& field = state->connection;
+                result = Draft{field.policy.range, field.value,
+                               diverged(field.connected, field.origin, field.sourceValue, field.value),
+                               field.writable(groupWrite), bool(field.confirmed), field.source.installation()};
+            }
+            return {};
+        });
+        return result;
     }
-    // The connection of a component known to be a slider; a missing one is an internal framework error.
-    static const SliderConnection& fieldAt(const ComponentRead& c) {
-        if (const auto* connected = connection(c)) return *connected;
-        throw std::logic_error("Component has no field state");
-    }
-    static SliderConnection& fieldAt(ComponentWrite& c) {
-        if (auto* state = c.state<State>()) return state->connection;
+    static Draft installedDraft(const ComponentRead& c) {
+        if (auto result = draft(c)) return std::move(*result);
         throw std::logic_error("Component has no field state");
     }
     // ---- Operations. A check step gets the read layer of the component context, an apply step the write layer.
@@ -49,21 +62,27 @@ template <> struct TypeModule<SliderHandle> {
         return Operation{"SliderHandle::setValue",
             [value](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.available(); !access) return access;
-                const auto& slider = fieldAt(c);
-                if (value < slider.policy.range.minimum || value > slider.policy.range.maximum)
+                const auto slider = installedDraft(c);
+                if (value < slider.range.minimum || value > slider.range.maximum)
                     return usage(u"Value is outside the slider range");
-                if (c.component().readOnly) return {Status::readOnly, u"Component is read only"};
-                if (!slider.writable()) return usage(u"Connect an explicit write timing before editing");
+                if (c.readOnly()) return {Status::readOnly, u"Component is read only"};
+                if (!slider.writable) return usage(u"Connect an explicit write timing before editing");
                 if (c.dispatching()) return {Status::busy, u"Operation is already executing"};
                 return {};
             },
             [value](ComponentWrite& c) -> Result {
-                auto& slider = fieldAt(c);
-                const int snapped = snapSlider(slider.policy.range, value);
-                if (slider.value == snapped) return {};
+                int snapped = 0;
+                bool same = false;
+                if (auto access = c.inspectInstance("SliderHandle::setValue", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        const auto& slider = instance.require<State>().connection;
+                        snapped = snapSlider(slider.policy.range, value);
+                        same = slider.value == snapped;
+                        return {};
+                    }); !access) return access;
+                if (same) return {};
                 // The user's own input starts its slide afterwards (startedMoving); any other change shows at once.
                 c.cancelAnimation();
-                return slider.edit(c, snapped);
+                return SliderConnection::edit(c, snapped);
             }};
     }
     static auto focus() {
@@ -90,7 +109,7 @@ template <> struct TypeModule<SliderHandle> {
         }
         if (context.verb == Verb::focus) return c.perform(focus());
         // Only with a confirmed write does the node have a confirm verb (ComponentType::confirmPending).
-        if (context.verb == Verb::confirm && fieldAt(c).confirmed) {
+        if (context.verb == Verb::confirm && installedDraft(c).confirmed) {
             return c.perform(confirm());
         }
         return std::nullopt;
@@ -100,53 +119,71 @@ template <> struct TypeModule<SliderHandle> {
     // Where the thumb is shown now, as a share of the track.
     static double displayRatio(const ComponentRead& c) {
         if (auto animated = c.animatedRatio()) return *animated;
-        const auto& slider = fieldAt(c);
+        const auto slider = installedDraft(c);
         // The held thumb is drawn at the pointer on the track of the latest frame, so its share is measured there.
-        if (const auto* drag = c.valueDrag(); drag && drag->held) return trackShare(drag->x, drag->seenOrigin, drag->seenWidth);
-        return sliderShare(slider.policy.range, slider.value);
+        if (const auto drag = c.valueDrag(); drag && drag->held) return trackShare(drag->x, drag->seenOrigin, drag->seenWidth);
+        return sliderShare(slider.range, slider.value);
     }
     // Slides the thumb from `from`, where it is shown, to the slider's value.
     static void slide(ComponentWrite& c, double from) {
-        auto* state = c.state<State>();
-        if (!state) return;
-        auto& slider = state->connection;
-        c.animate(from, sliderShare(slider.policy.range, slider.value));
-        state->heading = slider.value;
+        double to = 0;
+        if (c.updateInstance("slider animation", [&](ComponentWrite::Instance& instance) -> Result {
+                auto& state = instance.require<State>();
+                const auto& slider = state.connection;
+                to = sliderShare(slider.policy.range, slider.value);
+                state.heading = slider.value;
+                return {};
+            })) c.animate(from, to);
     }
     // The value changed through the user's own input on this slider: slide the thumb from where it was shown.
     static void startedMoving(ComponentWrite& c, double from, int valueBefore) {
-        const auto* slider = connection(c);
+        if (!c.available() || c.readOnly()) return;
+        const auto slider = draft(c);
         if (!slider || slider->value == valueBefore || !c.motionEnabled()) return;
         slide(c, from);
     }
     // Pointer x the thumb is drawn at while the pointer holds it (a drag, or any press with motion off).
     static std::optional<int> heldX(const ComponentRead& c) {
-        const auto* drag = c.valueDrag();
+        const auto drag = c.valueDrag();
         if (drag && drag->held && c.armed()) return drag->x;
         return std::nullopt;
     }
     // The drag ended while holding the thumb off its tick. Letting go slides it there from the pixel it was drawn at;
     // an interruption (capture loss, focus move, a new press) puts it on the tick at once.
     static void endDrag(ComponentWrite& c, const ValueDrag& drag, bool release) {
-        const auto* slider = connection(c);
-        if (!release || !drag.held || !slider || !c.motionEnabled()) return;
+        if (!release || !drag.held || !c.available() || c.readOnly()) return;
+        const auto slider = draft(c);
+        if (!slider || !c.motionEnabled()) return;
         const double from = trackShare(drag.x, drag.seenOrigin, drag.seenWidth);
-        if (std::abs(from - sliderShare(slider->policy.range, slider->value)) < 1e-9) return;
+        if (std::abs(from - sliderShare(slider->range, slider->value)) < 1e-9) return;
         slide(c, from);
     }
     // The pointer of the drag moved: the value under it is the user's input.
     static Result dragMoved(ComponentWrite& c) {
-        const auto* current = c.valueDrag();
-        if (!current) return {Status::invalidValue, u"No slider drag is active"};
-        const ValueDrag basis = *current;  // the write may end the drag
-        const auto& slider = fieldAt(c);
+        const auto basis = c.valueDrag();
+        if (!basis) return {Status::invalidValue, u"No slider drag is active"};
+        SliderRange range;
+        int before = 0;
+        std::shared_ptr<const void> installation;
+        if (auto access = c.inspectInstance("slider drag", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                const auto& slider = instance.require<State>().connection;
+                range = slider.policy.range;
+                before = slider.value;
+                installation = slider.source.installation();
+                return {};
+            }); !access) return access;
         const double from = displayRatio(c);
-        const int before = slider.value;
-        const double ratio = trackShare(basis.x, basis.origin, basis.width);
-        const double value = static_cast<double>(slider.policy.range.minimum) +
-                             ratio * (static_cast<double>(slider.policy.range.maximum) - slider.policy.range.minimum);
+        const double ratio = trackShare(basis->x, basis->origin, basis->width);
+        const double value = static_cast<double>(range.minimum) +
+                             ratio * (static_cast<double>(range.maximum) - range.minimum);
         auto result = userSetValue(c, static_cast<int>(std::floor(value + 0.5)));
-        if (!basis.held) startedMoving(c, from, before);
+        if (!basis->held && c.available()) {
+            const auto current = c.valueDrag();
+            const auto slider = draft(c);
+            if (current && current->sequence == basis->sequence && current->x == basis->x && !current->held &&
+                slider && slider->installation == installation)
+                startedMoving(c, from, before);
+        }
         return result;
     }
 };
@@ -159,27 +196,27 @@ public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::error, S::conflict}); }
     std::optional<std::u16string> displayText(const ComponentRead& c) const override {
-        if (const auto* slider = Module::connection(c)) return numberText(slider->value);
+        if (const auto slider = Module::draft(c)) return numberText(slider->value);
         return std::nullopt;
     }
     void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
-        if (const auto* slider = Module::connection(c)) {
-            s.sourceConflict = diverged(slider->connected, slider->origin, slider->sourceValue, slider->value);
-            s.range = slider->policy.range;
+        if (const auto slider = Module::draft(c)) {
+            s.sourceConflict = slider->conflict;
+            s.range = slider->range;
             s.numericValue = slider->value;
         }
     }
     void describeAdmissions(const ComponentRead& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
-        const auto* slider = Module::connection(c);
-        if (slider && !c.component().readOnly && slider->writable()) out.push_back(Admission::edit);
+        const auto slider = Module::draft(c);
+        if (slider && !c.readOnly() && slider->writable) out.push_back(Admission::edit);
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         ComponentType::verbs(c, out);
         if (!c.item && c.admits(Admission::edit)) out.push_back(Verb::setValue);
     }
     bool confirmPending(const ComponentRead& c) const override {
-        const auto* slider = Module::connection(c);
-        return slider && bool(slider->confirmed);
+        const auto slider = Module::draft(c);
+        return slider && slider->confirmed;
     }
     std::optional<Result> perform(const PerformContext& c) const override {
         if (!c.ref.item) return Module::perform(c);
@@ -203,7 +240,7 @@ public:
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
         const auto read = c.read();
-        auto semantics = *read.describe();
+        auto semantics = c.describe();
         // The ring frames the title and the track, so both keep a ring's thickness from its edge; the track also leaves room
         // for the enlarged thumb at its ends. All of it is reserved whether or not the slider is focused.
         const int ring = read.focusRingWidth(c.appearance, c.scale);
@@ -248,9 +285,17 @@ public:
     bool handlesKey(const ComponentRead&, KeyPress key) const override { return plainKey(key) && arrowKey(key.key); }
     Result keyDown(ComponentWrite& c, KeyPress key) const override {
         return c.scoped([&]() -> Result {
-            const auto& slider = Module::fieldAt(c);
-            const long long lo = slider.policy.range.minimum, hi = slider.policy.range.maximum, step = slider.policy.range.step,
-                            value = slider.value;
+            SliderRange range;
+            int before = 0;
+            std::shared_ptr<const void> installation;
+            if (auto access = c.inspectInstance("slider keyboard edit", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                    const auto& slider = instance.require<Module::State>().connection;
+                    range = slider.policy.range;
+                    before = slider.value;
+                    installation = slider.source.installation();
+                    return {};
+                }); !access) return access;
+            const long long lo = range.minimum, hi = range.maximum, step = range.step, value = before;
             long long target = value;
             switch (key.key) {
             case Key::home: target = lo; break;
@@ -265,7 +310,8 @@ public:
             }
             const double from = Module::displayRatio(c);
             auto result = Module::userSetValue(c, static_cast<int>(target));
-            Module::startedMoving(c, from, static_cast<int>(value));
+            if (const auto slider = Module::draft(c); slider && slider->installation == installation)
+                Module::startedMoving(c, from, before);
             return result;
         });
     }
@@ -284,9 +330,13 @@ using SliderModule = detail::TypeModule<SliderHandle>;
 Query<SliderHandle> Ui::addSlider(ComponentConfig config, SliderRange range) {
     return detail::add<SliderHandle>(state_.get(), ComponentKind::slider, std::move(config), "Ui::addSlider",
         [range](detail::ComponentWrite& c) {
-            auto& slider = SliderModule::fieldAt(c);
-            slider.policy.range = range;
-            slider.value = slider.sourceValue = slider.origin = range.minimum;
+            const auto installed = c.updateInstance("Ui::addSlider", [range](detail::ComponentWrite::Instance& instance) -> Result {
+                auto& slider = instance.require<SliderModule::State>().connection;
+                slider.policy.range = range;
+                slider.value = slider.sourceValue = slider.origin = range.minimum;
+                return {};
+            });
+            if (!installed) throw std::logic_error("New slider has no instance");
         },
         [range](const detail::ComponentRead&) {
             return range.minimum >= range.maximum || range.step <= 0
@@ -335,7 +385,7 @@ Query<ComponentSnapshot> SliderHandle::describe() const {
 Query<int> SliderHandle::draft() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<int> {
         auto s = describe(); if (!s) return {s.status, s.message, std::nullopt};
-        return {Status::ok, {}, SliderModule::fieldAt(c).value};
+        return {Status::ok, {}, SliderModule::installedDraft(c).value};
     });
 }
 }

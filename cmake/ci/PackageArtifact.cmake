@@ -1,10 +1,12 @@
 cmake_minimum_required(VERSION 3.25)
+include("${CMAKE_CURRENT_LIST_DIR}/BuildStamp.cmake")
 
 function(package_manifest build local_config config prefix out)
   file(READ "${build}/source-revision.txt" source)
   string(LENGTH "$ENV{GITHUB_SHA}" length)
+  is_clean_build_stamp("${source}" "$ENV{GITHUB_SHA}" clean)
   if(NOT length EQUAL 40 OR NOT "$ENV{GITHUB_SHA}" MATCHES "^[0-9a-f]+$" OR
-     NOT source STREQUAL "commit=$ENV{GITHUB_SHA}\ndirty=false\n" OR
+     NOT clean OR
      NOT "$ENV{GITHUB_RUN_ID}" MATCHES "^[1-9][0-9]*$" OR
      NOT "$ENV{GITHUB_RUN_ATTEMPT}" MATCHES "^[1-9][0-9]*$")
     message(FATAL_ERROR "Package transfer requires a clean build of the requested revision and run")

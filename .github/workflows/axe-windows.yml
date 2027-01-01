@@ -1,0 +1,50 @@
+# Advisory desktop trial. Every PR takes the conservative full path.
+name: Axe.Windows trial
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled]
+  push:
+    branches: [main]
+    tags: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  axe:
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci:full'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      MESA_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.2.5/mesa3d-26.2.5-release-msvc.7z
+      MESA_SHA256: 997123ef4ce8896204ab912d5b54f19372c487ff9835bcefafa2fca23b8953c2
+      GALLIUM_DRIVER: llvmpipe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: '14.44'
+      - name: Download pinned Axe.Windows CLI archive
+        run: cmake -P cmake/DownloadAxeWindows.cmake
+      - name: Configure Release
+        run: cmake --preset windows-clang-cl-release "-DISODUO_AXE_ARCHIVE:FILEPATH=$env:RUNNER_TEMP/AxeWindowsCLI-2.4.2.zip"
+      - name: Build trial hosts and driver
+        run: cmake --build --preset windows-clang-cl-release --target isoduo_axe_windows isoduo_uia_host isoduo_uia_demo_host
+      - name: Install verified application-local Mesa
+        run: cmake -DDESTINATION=build/Release -P cmake/InstallMesa.cmake
+      - name: Run 26-state Axe.Windows trial
+        env:
+          ISODUO_AXE_ISOLATED_ACTIVATION: '1'
+          ISODUO_AXE_EVIDENCE: ${{ runner.temp }}/axe-${{ github.run_id }}-${{ github.run_attempt }}
+        run: cmake -P cmake/RunAxeWindowsTrial.cmake
+      - name: Upload trial evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: axe-windows-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/axe-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: warn

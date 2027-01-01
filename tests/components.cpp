@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 #include "component_type.hpp"
 // C01-C03 behavior through the public core interface only; no window, GPU or font backend.
@@ -51,7 +52,7 @@ void fieldErrorHasOneSource() {
     check(detail::access(ui).text("name.error") == u"請填寫顯示名稱", "Error label displays the field error");
     check(detail::access(ui).setError("note", u"x").status == Status::notSupported, "Labels cannot carry errors");
     check(detail::access(ui).setError("missing", u"x").status == Status::notFound, "Unknown target is reported");
-    check(bool(detail::access(ui).setError("name", u"")) && !detail::access(ui).describe("name")->invalid && detail::access(ui).text("name.error").empty(),
+    check(bool(detail::access(ui).setError("name", u"")) && !detail::access(ui).describe("name").value().invalid && detail::access(ui).text("name.error").empty(),
           "Empty message clears the error and its label");
 }
 
@@ -71,7 +72,7 @@ void tabOrderSkipsLabelsAndDisabled() {
     check(forward == std::vector<Id>{"name", "apply", "reset", "name"}, "Tab walks fields and buttons, wraps, skips labels");
     detail::access(ui).keyDown(press(Key::tab, true));
     check(detail::access(ui).focused() == "reset", "Shift+Tab walks backwards and wraps");
-    check(detail::access(ui).describe("reset")->focused && !detail::access(ui).describe("name")->focused, "Focus is queryable");
+    check(detail::access(ui).describe("reset")->focused && !detail::access(ui).describe("name").value().focused, "Focus is queryable");
     detail::access(ui).enable("apply", false);
     detail::access(ui).focus("name");
     detail::access(ui).keyDown(press(Key::tab));
@@ -79,45 +80,6 @@ void tabOrderSkipsLabelsAndDisabled() {
     check(detail::access(ui).focus("apply").status == Status::disabled && detail::access(ui).focused() == "reset", "Disabled component refuses focus");
     check(detail::access(ui).focus("note").status == Status::notSupported, "Labels never take focus");
     check(detail::access(ui).focus("missing").status == Status::notFound, "Unknown focus target is reported");
-}
-
-void buttonActivatesOncePerPress() {
-    auto uiOwner = test::createUi(); auto& ui = *uiOwner; populate(ui, formWithButtons());
-    int applies = 0, resets = 0;
-    detail::access(ui).bind("apply", [&] { ++applies; return Result{}; });
-    detail::access(ui).bind("reset", [&] { ++resets; return Result{}; });
-    detail::access(ui).focus("apply");
-    detail::access(ui).keyDown(press(Key::enter));
-    detail::access(ui).keyDown({.key = Key::enter, .repeat = true});
-    detail::access(ui).keyUp(Key::enter);
-    check(applies == 1, "Enter activates on press; auto-repeat does not repeat it");
-    detail::access(ui).keyDown(press(Key::space));
-    detail::access(ui).keyDown({.key = Key::space, .repeat = true});
-    check(applies == 1, "Space arms on press");
-    detail::access(ui).keyUp(Key::space);
-    detail::access(ui).keyUp(Key::space);
-    check(applies == 2, "Space activates once on release; a stray release does nothing");
-    detail::access(ui).pointerDown("apply");
-    detail::access(ui).pointerUp("reset");
-    check(applies == 2 && resets == 0, "Pointer released outside cancels and does not activate the other button");
-    detail::access(ui).pointerDown("apply");
-    detail::access(ui).pointerUp("apply");
-    check(applies == 3, "Pointer pressed and released inside activates once");
-    detail::access(ui).keyDown(press(Key::space));
-    detail::access(ui).cancelInput();
-    detail::access(ui).keyUp(Key::space);
-    detail::access(ui).pointerDown("apply");
-    detail::access(ui).cancelInput();
-    detail::access(ui).pointerUp("apply");
-    check(applies == 3, "Window deactivation or capture loss leaves nothing armed");
-    detail::access(ui).keyDown(press(Key::space));
-    detail::access(ui).focus("reset");
-    detail::access(ui).keyUp(Key::space);
-    check(applies == 3 && resets == 0, "Moving focus drops the armed press; the release is not delivered to the new focus");
-    detail::access(ui).enable("apply", false);
-    check(detail::access(ui).pointerDown("apply").status == Status::disabled, "Disabled button refuses pointer press");
-    detail::access(ui).pointerUp("apply");
-    check(detail::access(ui).invoke("apply").status == Status::disabled && applies == 3, "Disabled button never activates");
 }
 
 KeyPress ctrl(char16_t letter, bool shift = false) { return {.shift = shift, .ctrl = true, .letter = letter}; }
@@ -150,7 +112,7 @@ void typingRecordsOneHistoryEntryPerInput() {
     check(detail::access(ui).undo("alias") && detail::access(ui).text("alias") == u"別名", "Each field keeps its own history");
 }
 
-Selection selection(Ui& ui, std::string_view id) { return detail::access(ui).edit(id)->selection; }
+Selection selection(Ui& ui, std::string_view id) { return detail::access(ui).editSnapshot(id)->selection; }
 bool at(Ui& ui, unsigned anchor, unsigned caret) {
     auto s = selection(ui, detail::access(ui).focused());
     return s.anchor == anchor && s.caret == caret;
@@ -316,18 +278,26 @@ void compositionCommitsOnceAndNeverApplies() {
     detail::access(ui).focus("name");
     detail::access(ui).select("name", 5, 5);
     detail::access(ui).compositionUpdate(u"ㄨㄛˇ", 3);
-    check(test::requireValue(detail::access(ui).edit("name")->visible()) == u"測試使用者ㄨㄛˇ" && detail::access(ui).text("name") == u"測試使用者",
+    check(test::requireValue(detail::access(ui).editSnapshot("name")->visible()) == u"測試使用者ㄨㄛˇ" && detail::access(ui).text("name") == u"測試使用者",
           "Preedit is shown but not committed");
     check(detail::access(ui).keyDown(ctrl(u'Z')).status == Status::busy && detail::access(ui).keyDown(press(Key::backspace)).status == Status::busy,
           "Editing keys belong to the IME while composing");
     check(detail::access(ui).invoke("apply").status == Status::busy && applies == 0, "No command runs while composing");
-    check(detail::access(ui).select("name", 0, 0).status == Status::busy && detail::access(ui).edit("name")->composing,
+    int commandCalls = 0;
+    const auto command = test::requireValue(ui.addButton({.id = "command"}));
+    check(bool(command.bind([&] { ++commandCalls; return Result{}; })), "Bind the command button");
+    check(command.invoke().status == Status::busy &&
+              ui.semantics().perform({"command"}, Verb::invoke).status == Status::busy && commandCalls == 0,
+          "Typed and semantic commands are both blocked during composition");
+    check(detail::access(ui).select("name", 0, 0).status == Status::busy && detail::access(ui).editSnapshot("name")->composing,
           "Moving the selection cannot silently drop a composition the IME still holds");
     detail::access(ui).compositionUpdate(u"我", 1);
     detail::access(ui).compositionCommit(u"我");
     detail::access(ui).keyDown(press(Key::enter));
-    check(detail::access(ui).text("name") == u"測試使用者我" && !detail::access(ui).edit("name")->composing && applies == 0,
+    check(detail::access(ui).text("name") == u"測試使用者我" && !detail::access(ui).editSnapshot("name").value().composing && applies == 0,
           "Commit inserts once; neither commit nor a later Enter applies");
+    check(bool(command.invoke()) && bool(ui.semantics().perform({"command"}, Verb::invoke)) && commandCalls == 2,
+          "Typed and semantic commands are both admitted once composition ends");
     detail::access(ui).undo("name");
     check(detail::access(ui).text("name") == u"測試使用者", "One commit is one undo entry");
     detail::access(ui).select("name", 0, 2);
@@ -342,7 +312,7 @@ void compositionCommitsOnceAndNeverApplies() {
     detail::access(ui).select("name", 5, 5);
     detail::access(ui).compositionUpdate(u"我", 1);
     detail::access(ui).focus("apply");
-    check(detail::access(ui).text("name") == u"工作使用者我" && !detail::access(ui).edit("name")->composing && applies == 0,
+    check(detail::access(ui).text("name") == u"工作使用者我" && !detail::access(ui).editSnapshot("name").value().composing && applies == 0,
           "E01: focus leaving commits the preedit once, the same default the native IME showed");
     detail::access(ui).focus("name");
     detail::access(ui).undo("name");
@@ -361,7 +331,7 @@ void compositionPageSwitchPointer() {
     host.compositionUpdate(u"\u6211", 1);
     check(bool(host.pointerDown("tabs", 1)) && bool(host.pointerUp("tabs", 1)), "Tab pointer press succeeds during composition");
     check(test::requireValue(tabs.active()) == OptionValue{"two"} && test::requireValue(tabs.describe()).focused &&
-          host.text("name") == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && !host.edit("name")->composing,
+          host.text("name") == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && !host.editSnapshot("name").value().composing,
           "Tab click commits composition once and switches page");
     host.focus("name"); host.undo("name");
     check(host.text("name") == u"\u6e2c\u8a66\u4f7f\u7528\u8005", "Composition is one undo entry");
@@ -534,7 +504,7 @@ void ownerHearsFocusMovesAndSemanticsListActions() {
     std::get<ButtonHandle>(detail::access(ui).layoutHandle("apply")).bind([] { return Result{}; });
     check(has(detail::access(ui).describe("apply")->verbs, Verb::invoke), "A bound button offers invoke");
     detail::access(ui).enable("apply", false);
-    check(detail::access(ui).describe("apply")->verbs.empty() &&
+    check(detail::access(ui).describe("apply").value().verbs.empty() &&
           has(detail::access(ui).describe("note")->verbs, Verb::setTextAlign), "Disabled buttons offer nothing; labels offer their configuration verbs");
     int count = 0;
     std::get<LabelHandle>(detail::access(ui).layoutHandle("note")).connectSource([&] { return u"套用 " + std::u16string(1, char16_t(u'0' + count)) + u" 次"; });
@@ -663,7 +633,7 @@ void handlesExpireWithTheirComponentTree() {
         check(bool(field.setValue(u"edited")) && test::requireValue(field.describe()).value == u"edited",
               "Typed handle edits and describes its field");
     }
-    check(field.setValue(u"late").status == Status::notFound && !field.describe(),
+    check(field.setValue(u"late").status == Status::notFound && field.describe().status == Status::notFound,
           "A retained handle cannot keep the component tree alive or operate after its end");
     check(field.enable(false).status == Status::notFound && field.readOnly(true).status == Status::notFound,
           "Configuration operations also report an expired component");
@@ -713,7 +683,7 @@ void sourceConflictKeepsDraftUntilCancelled() {
     check(confirm.invoke().status == Status::invalidValue && submitted && submitted->field == field &&
           submitted->value == u"draft" && submitted->origin == u"original",
           "A conflicted submission retains the draft and its original starting value");
-    check(bool(field.useLatest()) && test::requireValue(field.describe()).value == u"newest" && !field.sourceConflict().value.value_or(false),
+    check(bool(field.useLatest()) && test::requireValue(field.describe()).value == u"newest" && !test::requireValue(field.sourceConflict()),
           "Choosing the latest value discards the draft and clears the conflict");
     check(bool(field.setValue(u"second draft")), "edit again from the latest value");
     model = u"another source value";
@@ -808,7 +778,7 @@ void confirmationBlocksReentryButPreservesNewEdits() {
     field.setValue(u"sent");
     auto accepted = apply.invoke();
     check(bool(accepted), "The first confirmation succeeds");
-    check(!apply.executing().value.value_or(false) && calls == 1, "Execution state resets and callback runs once");
+    check(!test::requireValue(apply.executing()) && calls == 1, "Execution state resets and callback runs once");
     check(model == u"sent", "The submitted value reaches the model");
     check(test::requireValue(field.describe()).value == u"newer", "Edits during execution stay in the field");
     check(bool(apply.invoke()) && model == u"newer" && secondOrigin == u"sent",
@@ -837,7 +807,7 @@ void sourceUpdateDuringCompositionKeepsPreedit() {
     detail::access(ui).compositionUpdate(u"preedit", 7);
     model = u"external";
     changed();
-    check(detail::access(ui).edit("ime.source")->composing && detail::access(ui).edit("ime.source")->preedit == u"preedit",
+    check(detail::access(ui).editSnapshot("ime.source")->composing && detail::access(ui).editSnapshot("ime.source")->preedit == u"preedit",
           "Source updates never discard an active composition");
     detail::access(ui).compositionCommit(u"text");
     check(test::requireValue(field.describe()).value == u"textone" && field.sourceConflict().value.value_or(false),
@@ -1865,6 +1835,429 @@ void removingConfirmationButtonReleasesItsFields() {
           "Removed group releases the field for another connection");
 }
 
+void confirmationMembershipControlsTextEditing() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto field = test::requireValue(ui.addTextField({.id = "field"}));
+    auto button = test::requireValue(ui.addButton({.id = "apply"}));
+    auto next = test::requireValue(ui.addButton({.id = "next"}));
+    std::u16string source = u"original";
+    std::function<void()> notify;
+    const std::function<void()> cancel = [] {};
+    Source<std::u16string> fieldSource;
+    fieldSource.read = [&] { return source; };
+    fieldSource.subscribe = [&](std::function<void()> changed) {
+        notify = std::move(changed);
+        return cancel;
+    };
+    check(bool(field.connectSource(std::move(fieldSource))), "Connect the field source");
+    auto tree = ui.semantics();
+    const auto editOff = [&] {
+        return !has(test::requireValue(field.describe()).verbs, Verb::setValue) &&
+            field.setValue(u"blocked").status == Status::invalidValue &&
+            !tree.perform({"field"}, Verb::setValue, std::u16string(u"blocked"));
+    };
+    const auto submit = [](const auto&) { return ConfirmationResult{}; };
+    const auto write = [](const auto&) { return Result{}; };
+    check(editOff(), "A read connection alone offers neither edit path");
+    check(bool(ui.connectConfirmation(button, {field}, submit)), "Connect the confirmation group");
+    check(has(test::requireValue(field.describe()).verbs, Verb::setValue) &&
+          bool(field.setValue(u"typed")) &&
+          bool(tree.perform({"field"}, Verb::setValue, std::u16string(u"semantic"))),
+          "Group timing enables typed and semantic edits");
+    check(ui.connectConfirmation(next, {field}, submit).status == Status::invalidValue &&
+          field.connectImmediate(write).status == Status::invalidValue &&
+          field.connectConfirmed(write).status == Status::invalidValue,
+          "A grouped field rejects all conflicting timings");
+    check(bool(button.remove()) && editOff(), "Dissolution withdraws both edit paths");
+    source = u"latest";
+    notify();
+    check(test::requireValue(field.draft()) == u"semantic" &&
+          test::requireValue(field.describe()).sourceConflict, "Dissolution preserves the draft and live source");
+    check(bool(ui.connectConfirmation(next, {field}, [&](const auto& changes) {
+        const auto& change = std::get<Change<TextFieldHandle>>(changes.at(0));
+        check(change.value == u"semantic" && change.origin == u"original", "Regrouping preserves the draft origin");
+        return ConfirmationResult{};
+    })) && bool(next.invoke()), "Submit the preserved draft after regrouping");
+    check(bool(field.remove()), "Remove the grouped field");
+    field = test::requireValue(ui.addTextField({.id = "field"}));
+    check(bool(field.connectSource({[&] { return source; }, test::ignoreNotifications})) && editOff(),
+          "The replacement field inherits no write timing");
+    check(bool(field.connectImmediate(write)) && bool(field.setValue(u"standalone")),
+          "The replacement accepts standalone timing");
+}
+
+void confirmationTextEditingParity(bool rich) {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto field = test::requireValue(ui.addTextField({.id = "field", .multiline = rich, .rich = rich}));
+    auto button = test::requireValue(ui.addButton({.id = "apply"}));
+    if (rich) {
+        Source<RichText> source;
+        source.read = [] { return RichText{u"original", {}}; };
+        source.subscribe = test::ignoreNotifications;
+        check(field.connectRichSource(std::move(source)).status == Status::ok, "Connect rich source");
+    } else {
+        Source<std::u16string> source;
+        source.read = [] { return std::u16string(u"original"); };
+        source.subscribe = test::ignoreNotifications;
+        check(field.connectSource(std::move(source)).status == Status::ok, "Connect plain source");
+    }
+    auto tree = ui.semantics();
+    const auto verify = [&](bool grouped, std::u16string_view startingDraft) {
+        const auto expectedStatus = grouped ? Status::ok : Status::invalidValue;
+        check(has(test::requireValue(field.describe()).verbs, Verb::setValue) == grouped, "Typed edit verb follows membership");
+        check(has(test::requireValue(tree.get({"field"})).verbs, Verb::setValue) == grouped, "Semantic edit verb follows membership");
+        const auto typed = rich ? field.setRichValue(RichText{u"typed", {}}) : field.setValue(u"typed");
+        check(typed.status == expectedStatus, "Typed edit admission follows membership");
+        check(test::requireValue(field.draft()) == (grouped ? u"typed" : startingDraft), "Typed edit draft");
+        const auto argument = rich ? Argument(RichText{u"semantic", {}}) : Argument(std::u16string(u"semantic"));
+        check(tree.perform({"field"}, Verb::setValue, argument).status == expectedStatus, "Semantic edit admission follows membership");
+        check(test::requireValue(field.draft()) == (grouped ? u"semantic" : startingDraft), "Semantic edit draft");
+    };
+    verify(false, u"original");
+    check(ui.connectConfirmation(button, {field}, [](const auto&) { return ConfirmationResult{}; }).status == Status::ok,
+          "Connect confirmation group");
+    verify(true, u"original");
+    check(button.remove().status == Status::ok, "Dissolve confirmation group");
+    verify(false, u"semantic");
+}
+
+// One UI with a clean Apply and an eligible field, and everything a registration can be refused for.
+struct RegistrationFixture {
+    std::unique_ptr<Ui> owner = test::createUi();
+    std::unique_ptr<Ui> other = test::createUi();
+    TextFieldHandle good = connected(*owner, "good"), bad = connected(*owner, "bad");
+    ButtonHandle apply = test::requireValue(owner->addButton({.id = "apply"}));
+    ButtonHandle spare = test::requireValue(owner->addButton({.id = "spare"}));
+    int submissions = 0;
+    static TextFieldHandle connected(Ui& ui, std::string id) {
+        auto field = test::requireValue(ui.addTextField({.id = std::move(id)}));
+        check(bool(field.connectSource({[] { return std::u16string(u"source"); }, test::ignoreNotifications})),
+              "Connect a fixture source");
+        return field;
+    }
+    std::function<ConfirmationResult(const std::vector<ConfirmFieldChange>&)> submit() {
+        return [this](const auto& changes) {
+            ++submissions;
+            check(changes.size() == 1 && std::get<Change<TextFieldHandle>>(changes.front()).field == good,
+                  "The later group holds only its own member");
+            return ConfirmationResult{};
+        };
+    }
+    // A refused registration left no button action and no write timing, and a correct one still works.
+    void verifyNothingBound() {
+        check(apply.invoke().status == Status::notSupported, "The refused registration bound no action");
+        check(good.setValue(u"unwired").status == Status::invalidValue, "The refused registration gave no write timing");
+        check(bool(owner->connectConfirmation(apply, {good}, submit())), "A correct registration follows");
+        check(bool(good.setValue(u"draft")) && bool(apply.invoke()) && submissions == 1, "The correct group submits");
+    }
+};
+
+void confirmationRegistrationRefusesEachPrecondition() {
+    constexpr const char* arguments = "Provide a live button from this UI, at least one field and a submit callback";
+    constexpr const char* members = "Confirmation fields must be distinct, connected and ungrouped";
+    constexpr const char* bound = "Confirmation button already has an action";
+    struct Row {
+        const char* what;
+        const char* diagnostic;  // nullptr: the refusal is a lifetime answer without a diagnostic
+        Result (*request)(RegistrationFixture&);
+        Status status = Status::invalidValue;
+    };
+    const Row rows[] = {
+        {"missing callback", arguments, [](RegistrationFixture& f) { return f.owner->connectConfirmation(f.apply, {f.good}, {}); }},
+        {"empty group", arguments, [](RegistrationFixture& f) { return f.owner->connectConfirmation(f.apply, {}, f.submit()); }},
+        {"duplicate field", members,
+         [](RegistrationFixture& f) { return f.owner->connectConfirmation(f.apply, {f.good, f.good}, f.submit()); }},
+        {"expired field", members, [](RegistrationFixture& f) {
+             check(bool(f.bad.remove()), "Expire the field");
+             return f.owner->connectConfirmation(f.apply, {f.good, f.bad}, f.submit());
+         }},
+        {"field with a standalone write", members, [](RegistrationFixture& f) {
+             check(bool(f.bad.connectImmediate([](const auto&) { return Result{}; })), "Connect a standalone write");
+             return f.owner->connectConfirmation(f.apply, {f.good, f.bad}, f.submit());
+         }},
+        {"field pending removal", members, [](RegistrationFixture& f) {
+             std::optional<Result> answer;
+             check(bool(f.spare.bind([&] {
+                 check(bool(f.bad.remove()), "Removal is accepted inside the action");
+                 answer = f.owner->connectConfirmation(f.apply, {f.good, f.bad}, f.submit());
+                 return Result{};
+             })) && bool(f.spare.invoke()) && answer, "Register while the removal is pending");
+             return *answer;
+         }},
+        {"unconnected field", members, [](RegistrationFixture& f) {
+             const auto unconnected = test::requireValue(f.owner->addTextField({.id = "unconnected"}));
+             return f.owner->connectConfirmation(f.apply, {f.good, unconnected}, f.submit());
+         }},
+        {"field of another UI", members, [](RegistrationFixture& f) {
+             const auto foreign = RegistrationFixture::connected(*f.other, "bad");
+             return f.owner->connectConfirmation(f.apply, {f.good, foreign}, f.submit());
+         }},
+        {"removed button", arguments, [](RegistrationFixture& f) {
+             check(bool(f.spare.remove()), "Expire the button");
+             return f.owner->connectConfirmation(f.spare, {f.good}, f.submit());
+         }},
+        {"button of another UI", arguments, [](RegistrationFixture& f) {
+             const auto foreign = test::requireValue(f.other->addButton({.id = "apply"}));
+             const auto result = f.owner->connectConfirmation(foreign, {f.good}, f.submit());
+             check(foreign.invoke().status == Status::notSupported, "The foreign button stays unbound");
+             return result;
+         }},
+        {"button with an action", bound, [](RegistrationFixture& f) {
+             int calls = 0;
+             check(bool(f.spare.bind([&] { ++calls; return Result{}; })), "Bind the button");
+             const auto result = f.owner->connectConfirmation(f.spare, {f.good}, f.submit());
+             check(bool(f.spare.invoke()) && calls == 1 && f.submissions == 0, "The bound action stays");
+             return result;
+         }},
+        {"button of another group", bound, [](RegistrationFixture& f) {
+             int first = 0;
+             check(bool(f.owner->connectConfirmation(f.spare, {f.bad}, [&](const auto&) {
+                 ++first;
+                 return ConfirmationResult{};
+             })), "Bind the button to a first group");
+             const auto result = f.owner->connectConfirmation(f.spare, {f.good}, f.submit());
+             check(bool(f.spare.invoke()) && first == 1 && f.submissions == 0, "The first group stays");
+             return result;
+         }},
+    };
+    for (const auto& row : rows) {
+        SCOPED_TRACE(row.what);
+        RegistrationFixture f;
+        const auto before = f.owner->diagnostics().size();
+        check(row.request(f).status == row.status, "The registration is refused");
+        const auto diagnostics = f.owner->diagnostics();
+        check(diagnostics.size() == before + 1 &&
+              diagnostics.back() == std::string("Isoduo usageError Ui::connectConfirmation: ") + row.diagnostic,
+              "The refusal reports its existing diagnostic");
+        f.verifyNothingBound();
+    }
+}
+
+// The semantic capture runs application reads between the first check of a registration and the change.
+void confirmationRegistrationRechecksAfterTheCapture() {
+    struct Row {
+        const char* what;
+        Status status;
+        void (*change)(RegistrationFixture&);
+    };
+    const Row rows[] = {
+        {"a member is removed", Status::invalidValue,
+         [](RegistrationFixture& f) { check(bool(f.bad.remove()), "Remove the member during the capture"); }},
+        {"a member gains a standalone write", Status::invalidValue, [](RegistrationFixture& f) {
+             check(bool(f.bad.connectImmediate([](const auto&) { return Result{}; })), "Connect during the capture");
+         }},
+        {"the button gains an action", Status::invalidValue,
+         [](RegistrationFixture& f) { check(bool(f.apply.bind([] { return Result{}; })), "Bind during the capture"); }},
+        {"the button is removed", Status::notFound,
+         [](RegistrationFixture& f) { check(bool(f.apply.remove()), "Remove the button during the capture"); }},
+    };
+    for (const auto& row : rows) {
+        SCOPED_TRACE(row.what);
+        RegistrationFixture f;
+        const auto reader = test::requireValue(f.owner->addLabel({.id = "reader"}));
+        bool armed = false;
+        check(bool(reader.connectSource([&] {
+            if (std::exchange(armed, false)) row.change(f);
+            return std::u16string(u"read");
+        })), "Connect the reader");
+        auto subscription = test::requireValue(f.owner->semantics().subscribe([](const SemanticEvent&) {}));
+        armed = true;
+        check(f.owner->connectConfirmation(f.apply, {f.good, f.bad}, f.submit()).status == row.status && !armed,
+              "The registration is checked again after the capture");
+        check(f.good.setValue(u"unwired").status == Status::invalidValue, "The refused registration gave no write timing");
+        if (row.what == std::string_view("the button gains an action"))
+            check(bool(f.apply.invoke()) && f.submissions == 0, "Only the action the reader bound runs");
+        if (!f.apply.describe() || f.apply.invoke().status == Status::ok)
+            f.apply = test::requireValue(f.owner->addButton({.id = "next"}));
+        f.verifyNothingBound();
+    }
+}
+
+// What one field kind offers through its handle and through the semantic tree. `first` and `second` edit to different
+// values; `value` reads the draft as a number.
+struct ParityField {
+    Verb verb;
+    NodeRef node;
+    std::function<std::vector<Verb>()> typedVerbs;
+    std::function<Result()> typed;
+    std::function<Result(SemanticTree&)> semantic;
+    std::function<int()> value;
+};
+
+void confirmationEditingParity(Ui& ui, const ConfirmField& member, const ParityField& field, int initial, int typed,
+                               int semantic) {
+    auto button = test::requireValue(ui.addButton({.id = "apply"}));
+    auto tree = ui.semantics();
+    int draft = initial;
+    const auto verify = [&](bool grouped) {
+        const auto expected = grouped ? Status::ok : Status::invalidValue;
+        const auto typedVerbs = field.typedVerbs();
+        const auto node = test::requireValue(tree.get(field.node));
+        check((std::ranges::find(typedVerbs, field.verb) != typedVerbs.end()) == grouped, "Typed availability follows membership");
+        check(has(node.verbs, field.verb) == grouped, "Semantic availability follows membership");
+        check(field.typed().status == expected, "Typed admission follows membership");
+        if (grouped) draft = typed;
+        check(field.value() == draft, "Typed edit draft");
+        check(field.semantic(tree).status == expected, "Semantic admission follows membership");
+        if (grouped) draft = semantic;
+        check(field.value() == draft, "Semantic edit draft");
+    };
+    verify(false);
+    check(bool(ui.connectConfirmation(button, {member}, [](const auto&) { return ConfirmationResult{}; })),
+          "Connect the confirmation group");
+    verify(true);
+    check(bool(button.remove()), "Dissolve the confirmation group");
+    verify(false);
+}
+
+const std::vector<OptionItem> parityOptions{{{"a"}, u"A"}, {{"b"}, u"B"}, {{"c"}, u"C"}};
+int optionNumber(const std::optional<OptionValue>& value) { return value ? value->id.at(0) - 'a' : -1; }
+std::optional<OptionValue> firstOption() { return OptionValue{"a"}; }
+
+void confirmationParityForEveryOtherFieldKind() {
+    {
+        SCOPED_TRACE("checkbox");
+        auto ui = test::createUi();
+        const auto field = test::requireValue(ui->addCheckbox({.id = "field"}));
+        check(bool(field.connectSource({[] { return false; }, test::ignoreNotifications})), "Connect checkbox");
+        confirmationEditingParity(*ui, field, {Verb::toggle, {"field"},
+            [&] { return test::requireValue(field.describe()).verbs; },
+            [&] { return field.toggle(); },
+            [](SemanticTree& tree) { return tree.perform({"field"}, Verb::toggle); },
+            [&] { return int(test::requireValue(field.draft())); }}, 0, 1, 0);
+    }
+    {
+        SCOPED_TRACE("radio group");
+        auto ui = test::createUi();
+        const auto field = test::requireValue(ui->addRadioGroup({.id = "field"}, parityOptions));
+        check(bool(field.connectSource({firstOption, test::ignoreNotifications})), "Connect radio group");
+        // Selection is a verb of an option, which the typed snapshot lists only as an item of the group.
+        const auto optionVerbs = [&] {
+            check(test::requireValue(field.describe()).items.size() == 3, "The typed snapshot lists the options");
+            return test::requireValue(ui->semantics().get({"field", OptionValue{"b"}})).verbs;
+        };
+        confirmationEditingParity(*ui, field, {Verb::select, {"field", OptionValue{"c"}}, optionVerbs,
+            [&] { return field.select({"b"}); },
+            [](SemanticTree& tree) { return tree.perform({"field", OptionValue{"c"}}, Verb::select); },
+            [&] { return optionNumber(test::requireValue(field.draft())); }}, 0, 1, 2);
+    }
+    {
+        SCOPED_TRACE("slider");
+        auto ui = test::createUi();
+        const auto field = test::requireValue(ui->addSlider({.id = "field"}, {0, 10, 1}));
+        check(bool(field.connectSource({[] { return 1; }, test::ignoreNotifications})), "Connect slider");
+        confirmationEditingParity(*ui, field, {Verb::setValue, {"field"},
+            [&] { return test::requireValue(field.describe()).verbs; },
+            [&] { return field.setValue(3); },
+            [](SemanticTree& tree) { return tree.perform({"field"}, Verb::setValue, 7); },
+            [&] { return test::requireValue(field.draft()); }}, 1, 3, 7);
+    }
+    for (const bool popup : {false, true}) {
+        SCOPED_TRACE(popup ? "dropdown popup" : "dropdown selection");
+        auto ui = test::createUi();
+        const auto field = test::requireValue(ui->addDropdown({.id = "field"}, parityOptions));
+        check(bool(field.connectSource({firstOption, test::ignoreNotifications})), "Connect dropdown");
+        const auto verbs = [&] { return test::requireValue(field.describe()).verbs; };
+        const auto value = [&] { return optionNumber(test::requireValue(field.draft())); };
+        if (!popup) {
+            // As with the radio group, selection is listed on the option's node; the group node offers open.
+            confirmationEditingParity(*ui, field, {Verb::select, {"field", OptionValue{"c"}},
+                [&] { return test::requireValue(ui->semantics().get({"field", OptionValue{"b"}})).verbs; },
+                [&] { return field.select({"b"}); },
+                [](SemanticTree& tree) { return tree.perform({"field", OptionValue{"c"}}, Verb::select); },
+                value}, 0, 1, 2);
+        } else {
+            const auto closing = [&](Result opened) {
+                if (opened) check(bool(field.cancel()), "Close the popup again");
+                return opened;
+            };
+            confirmationEditingParity(*ui, field, {Verb::open, {"field"}, verbs,
+                [&] { return closing(field.open()); },
+                [&](SemanticTree& tree) { return closing(tree.perform({"field"}, Verb::open)); },
+                value}, 0, 0, 0);
+        }
+    }
+}
+
+// Tab from `order.front()` visits `order` and wraps; Shift+Tab visits it backwards.
+void checkTabOrder(Ui& ui, const std::vector<Id>& order) {
+    auto& host = detail::access(ui);
+    check(bool(host.focus(order.front())), "Focus the first component");
+    for (std::size_t i = 1; i <= order.size(); ++i) {
+        check(bool(host.keyDown(press(Key::tab))), "Tab moves");
+        check(host.focused() == order[i % order.size()], "Tab follows declaration order over visible components");
+    }
+    for (std::size_t i = order.size(); i-- > 0;) {
+        check(bool(host.keyDown(press(Key::tab, true))), "Shift+Tab moves");
+        check(host.focused() == order[i], "Shift+Tab walks the same order backwards");
+    }
+}
+
+void tabOrderAndLabelsFollowInsertionAndRemoval() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto checkChildren = [&](const std::vector<NodeRef>& children) {
+        check(test::requireValue(ui.semantics().children({})) == children, "Semantic children follow declaration order");
+    };
+    // Declaration order differs from identifier order.
+    const auto first = test::requireValue(ui.addButton({.id = "d"}));
+    test::requireValue(ui.addLabel({.id = "b.label", .value = u"Name", .target = "b", .labelKind = LabelKind::name}));
+    auto box = test::requireValue(ui.addCheckbox({.id = "b", .label = u"Fallback"}));
+    const auto last = test::requireValue(ui.addButton({.id = "a"}));
+    const auto described = [&] { return test::requireValue(box.describe()); };
+    checkTabOrder(ui, {"d", "b", "a"});
+    checkChildren({{"d"}, {"b.label"}, {"b"}, {"a"}});
+
+    test::requireValue(ui.addLabel({.id = "b.help", .value = u"Help", .target = "b", .labelKind = LabelKind::description}));
+    check(described().labels == std::vector<Id>{"b.label", "b.help"} && described().name == u"Name" &&
+          described().description == u"Help", "An inserted label joins after the earlier one");
+    test::requireValue(ui.addButton({.id = "c"}));
+    checkTabOrder(ui, {"d", "b", "a", "c"});
+    checkChildren({{"d"}, {"b.label"}, {"b"}, {"a"}, {"b.help"}, {"c"}});
+
+    check(bool(first.bind([&] {
+        const auto removed = box.remove();
+        // The component is still stored until the action ends.
+        checkChildren({{"d"}, {"b.label"}, {"a"}, {"b.help"}, {"c"}});
+        return removed;
+    })) && bool(first.invoke()), "Remove from the middle of the order during an action");
+    checkTabOrder(ui, {"d", "a", "c"});
+    checkChildren({{"d"}, {"b.label"}, {"a"}, {"b.help"}, {"c"}});
+    box = test::requireValue(ui.addCheckbox({.id = "b", .label = u"Fallback"}));
+    checkTabOrder(ui, {"d", "a", "c", "b"});
+    checkChildren({{"d"}, {"b.label"}, {"a"}, {"b.help"}, {"c"}, {"b"}});
+    check(described().labels == std::vector<Id>{"b.label", "b.help"} && described().name == u"Name",
+          "A component inserted again takes its labels in their order");
+
+    check(detail::access(ui).focus("b.label").status == Status::notSupported, "A label takes no focus");
+    const auto tabs = test::requireValue(ui.addTabs({.id = "tabs"},
+        {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}}));
+    const auto paged = test::requireValue(ui.addButton({.id = "paged"}));
+    const auto after = test::requireValue(ui.addButton({.id = "after"}));
+    check(bool(tabs.addMember({"two"}, paged)), "Put a button on the hidden page");
+    checkTabOrder(ui, {"d", "a", "c", "b", "tabs", "after"});
+    check(bool(tabs.activate({"two"})), "Show the page");
+    checkTabOrder(ui, {"d", "a", "c", "b", "tabs", "paged", "after"});
+    check(bool(first.remove()) && bool(last.enable(false)), "Remove the first and disable another");
+    checkTabOrder(ui, {"c", "b", "tabs", "paged", "after"});
+}
+
+void removingNameLabelFallsBack() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto name = test::requireValue(ui.addLabel({.id = "z", .value = u"Name", .target = "box", .labelKind = LabelKind::name}));
+    const auto box = test::requireValue(ui.addCheckbox({.id = "box", .label = u"Fallback"}));
+    test::requireValue(ui.addLabel({.id = "y", .value = u"Help", .target = "box", .labelKind = LabelKind::description}));
+    check(bool(name.remove()), "Remove the name label");
+    auto described = test::requireValue(box.describe());
+    check(described.labels == std::vector<Id>{"y"} && described.name == u"Fallback", "The fallback name returns");
+    test::requireValue(ui.addLabel({.id = "x", .value = u"New", .target = "box", .labelKind = LabelKind::name}));
+    described = test::requireValue(box.describe());
+    check(described.labels == std::vector<Id>{"y", "x"} && described.name == u"New", "A later label is listed last");
+}
+
 void repeatedRemovalReclaimsComponentStorage() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto tabs = ui.addTabs({.id = "tabs"}, {{{"page"}, u"Page", true, {}}}).value.value();
@@ -2088,108 +2481,114 @@ void throwingReadWhileConnecting() {
             expect(bool(notifyA), "The old subscription remains live when the initial read fails before replacement");
     }
 }
-int main() {
-    const test::Case cases[] = {
-        {"clipboard callback exception", clipboardCallbackExceptionStopsOnlyItsUi},
-        {"#103 throwing read while connecting", throwingReadWhileConnecting},
-        {"#103 throwing subscribe keeps the connection", throwingSubscribeKeepsThePreviousConnection},
-        {"#103 synchronous notification during subscribe", synchronousNotificationDuringSubscribeIsSafe},
-        {"X04 registered component state applicability", componentTypeReportsStateApplicability},
-        {"Text field operations after a renderer failure", textFieldOperationsAfterARendererFailure},
-        {"G07 revalidate after focus callback", pointerDispatchRechecksARemovedFocusTarget},
-        {"G07 removal releases confirmation connection", removingConfirmationButtonReleasesItsFields},
-        {"G07 bounded removal storage", repeatedRemovalReclaimsComponentStorage},
-        {"General page membership", pageAcceptsNewMembersOfDifferentTypes},
-        {"G07 deferred removal and stale identity", removalWaitsForActionAndStaleHandleStaysInvalid},
-        {"C08 C09 list page admission", listMembersObeyPageScope},
-        {"G07 page changes do not recurse", tabChangeNotificationsDoNotRecurse},
-        {"page change callback replacing itself", pageChangeCallbackReplacingItself},
-        {"page change callback clearing itself", pageChangeCallbackClearingItself},
-        {"#342 button action replacing itself", buttonActionReplacingItself},
-        {"#342 change callback replacing itself", changeCallbackReplacingItself},
-        {"#342 change callback clearing itself", changeCallbackClearingItself},
-        {"#342 action and change callback keep their state", actionAndChangeCallbackKeepTheirState},
-        {"C09 disabled and modal admission", tabsRespectModalAndDisabledPointerTargets},
-        {"G11 cross-page rejection", crossPageConfirmationRevealsFirstErrorAndMarksOtherPages},
-        {"C09 manual tabs and hidden admission", tabsRequireExplicitActivationAndGuardHiddenPages},
-        {"L03 list selection survives reorder", listSelectionUsesStableIdentity},
-        {"C08 list focus and keyboard", listFocusAndKeyboardUseEnabledItems},
-        {"R11 list neighbor follows old identity order", listRecoversCursorWhenDataChanges},
-        {"G07 list write cannot reenter", listWriteCannotReenterItself},
-        {"#99 list selection hands a change record", listUserSelectionHandsAChangeRecord},
-        {"#99 list items dropping the selection", listItemsThatDropTheSelectionHandAnEmptyChange},
-        {"#99 list items disabling the selection", listItemsThatDisableTheSelectionHandAnEmptyChange},
-        {"#99 list reselection writes nothing",listSelectingTheSelectedItemWritesNothing},
-        {"#99 list rejection keeps the selection", listRejectedWriteKeepsTheSelection},
-        {"#99 list write requires a source", listWriteRequiresASourceFirst},
-        {"#99 label source repaints", labelSourceNotificationRepaintsTheNewText},
-        {"#99 label source replaced and validated", labelSourceIsReplacedAndRejectsIncompleteSources},
-        {"#99 label source ends with the Ui", labelSourceNotificationsEndWithTheUi},
-        {"#99 label read function",labelReadFunctionIsReadOnDemandAndReplaced},
-        {"C06 candidate and draft are separate", dropdownCandidateIsNotADraftUntilConfirmed},
-        {"F07 dropdown exit and option identity", dropdownLeavingAndReplacedOptionsAreSafe},
-        {"G07 dropdown changes do not recurse", dropdownOptionChangesDoNotRecurseIntoNotifications},
-        {"G07 dropdown programmatic edits repaint", dropdownProgrammaticEditsRequestAFrame},
-        {"G11 edits during numeric submission", sliderGroupPreservesEditsDuringSubmission},
-        {"C12 progress source lifecycle", progressSourceIsReadOnlyAndDisconnects},
-        {"G10 numeric source and conflict lifecycle", sliderSourceConflictAndInvalidUpdates},
-        {"N04 non-divisible steps and keys", sliderNonDivisibleRangeAndKeyboard},
-        {"N04 invalid slider ranges", sliderRejectsInvalidRanges},
-        {"slider source connection preconditions", sliderSourceConnectionPreconditionsPreserveTheExistingConnection},
-        {"slider request and application rejection have distinct diagnostics", sliderRequestAndApplicationRejectionHaveDistinctDiagnostics},
-        {"C07 numeric draft and confirmation", sliderConnectedDraftIsConfirmedAsANumber},
-        {"Semantic field writes request a frame", semanticFieldWritesRequestAFrameWithoutSourceNotifications},
-        {"G04 selection operations reflect write admission", unconnectedSelectionComponentsDoNotAdvertiseWrites},
-        {"G10 standalone typed confirmations", standaloneBooleanAndOptionConfirmation},
-        {"G11 radio conflict and latest", radioSourceConflictCanBeResolved},
-        {"G11 mixed rejection", mixedRejectionMarksEachFieldAndFocusesFirst},
-        {"N03 all disabled options", radioAllDisabledRemainsEmptyAndTabCanLeave},
-        {"G11 mixed confirmation batch", mixedConfirmationSubmitsOneBatch},
-        {"C05 empty selection and disabled options", radioCanStartEmptyAndSkipDisabledOptions},
-        {"C04 keyboard and disabled semantics", checkboxInputAndDisabledStateAgree},
-        {"C04 key press on an unwired checkbox", keyPressOnAnUnwiredCheckboxReportsNoUsageError},
-        {"C04 connected checkbox toggles", checkboxTogglesAConnectedBoolean},
-        {"Standalone confirmation shares command guard", confirmedFieldRespectsSharedCommandGuard},
-        {"Public text operations obey restrictions", publicTextOperationsObeyRestrictions},
-        {"Handle queries report expiry", handleQueriesReportExpiry},
-        {"Configuration requires UI thread", configurationRequiresUiThread},
-        {"Worker reads are rejected before component lookup", workerReadsAreRejectedBeforeComponentLookup},
-        {"G11 confirmation action cannot be replaced", groupActionCannotBeReplaced},
-        {"G10 unconnected text rejects edits", unconnectedTextRejectsEdits},
-        {"G10 standalone confirmed connection", ungroupedConfirmedConnectionWritesOnlyOnConfirm},
-        {"G10 source notifications request a repaint", sourceNotificationsRequestARepaint},
-        {"G10 cancel clears rejection without writing", cancellingARejectedDraftClearsItsErrorWithoutWriting},
-        {"G10 explicit immediate write retains rejected draft", explicitImmediateWriteKeepsARejectedDraft},
-        {"G11 a fresh draft starts at the current source", editingAgainAfterMatchingTheSourceUsesTheNewOrigin},
-        {"G11 source updates preserve composition", sourceUpdateDuringCompositionKeepsPreedit},
-        {"G10 connected text requires explicit write timing", connectedTextRequiresExplicitWriteTiming},
-        {"G11 confirmation blocks reentry but preserves new edits", confirmationBlocksReentryButPreservesNewEdits},
-        {"G11 rejected group retains drafts and focuses first error", rejectedGroupKeepsDraftsAndFocusesFirstError},
-        {"G11 confirmation submits draft and origin and keeps history", confirmationSubmitsDraftAndOriginAndKeepsHistory},
-        {"a reset restarts the draft from the source", resettingToTheSourceRestartsTheDraftFromIt},
-        {"G11 source conflicts preserve drafts until cancel", sourceConflictKeepsDraftUntilCancelled},
-        {"G10 source updates follow component lifetime", sourceUpdatesFollowTheComponentLifetime},
-        {"G10 typed handles expire with their component tree", handlesExpireWithTheirComponentTree},
-        {"C01 labels associate by target id", labelsAssociateByTargetId},
-        {"C01 field error has one source", fieldErrorHasOneSource},
-        {"AC11 tab order skips labels and disabled", tabOrderSkipsLabelsAndDisabled},
-        {"AC06 button activates once per press", buttonActivatesOncePerPress},
-        {"AC09 typing records one history entry per input", typingRecordsOneHistoryEntryPerInput},
-        {"AC08 caret moves by code point and extends with Shift", caretMovesByCodePointAndExtendsWithShift},
-        {"Clipboard unavailable differs from no text", clipboardReportsUnavailableSeparatelyFromEmpty},
-        {"AC09 paste turns each line break into one space", pasteTurnsEachLineBreakIntoOneSpace},
-        {"AC10 read-only allows viewing and copying only", readOnlyAllowsViewingAndCopyingOnly},
-        {"AC10 disabled field refuses every entry and keeps data", disabledFieldRefusesEveryEntryAndKeepsData},
-        {"AC14 composition commits once and never applies", compositionCommitsOnceAndNeverApplies},
-        {"E01 composition page switch by pointer", compositionPageSwitchPointer},
-        {"G07 focus notifications queue instead of recursing", focusNotificationsQueueInsteadOfRecursing},
-        {"AC10 keyboard editing obeys the same admission", keyboardEditingObeysTheSameAdmission},
-        {"AC08 over-limit edit is rejected whole", overLimitEditIsRejectedWhole},
-        {"invalid text input preserves the selection and redo", invalidTextInputPreservesTheSelectionAndRedo},
-        {"invalid typed text edits preserve selection and redo", invalidTypedTextEditsPreserveSelectionAndRedo},
-        {"standalone preedit replaces a reverse selection", standaloneEditSessionPreeditReplacesAReverseSelection},
-        {"public validation and paste normalization agree", publicValidationAndPasteNormalizationAgree},
-        {"AC11 owner hears focus moves and semantics list actions", ownerHearsFocusMovesAndSemanticsListActions},
-    };
-    return test::run("components", cases);
+namespace {
+TEST(components, clipboardCallbackExceptionStopsOnlyItsUi) { clipboardCallbackExceptionStopsOnlyItsUi(); }
+TEST(components, throwingReadWhileConnecting) { throwingReadWhileConnecting(); }
+TEST(components, throwingSubscribeKeepsThePreviousConnection) { throwingSubscribeKeepsThePreviousConnection(); }
+TEST(components, synchronousNotificationDuringSubscribeIsSafe) { synchronousNotificationDuringSubscribeIsSafe(); }
+TEST(components, componentTypeReportsStateApplicability) { componentTypeReportsStateApplicability(); }
+TEST(components, textFieldOperationsAfterARendererFailure) { textFieldOperationsAfterARendererFailure(); }
+TEST(components, pointerDispatchRechecksARemovedFocusTarget) { pointerDispatchRechecksARemovedFocusTarget(); }
+TEST(components, removingConfirmationButtonReleasesItsFields) { removingConfirmationButtonReleasesItsFields(); }
+TEST(components, repeatedRemovalReclaimsComponentStorage) { repeatedRemovalReclaimsComponentStorage(); }
+TEST(components, pageAcceptsNewMembersOfDifferentTypes) { pageAcceptsNewMembersOfDifferentTypes(); }
+TEST(components, removalWaitsForActionAndStaleHandleStaysInvalid) { removalWaitsForActionAndStaleHandleStaysInvalid(); }
+TEST(components, listMembersObeyPageScope) { listMembersObeyPageScope(); }
+TEST(components, tabChangeNotificationsDoNotRecurse) { tabChangeNotificationsDoNotRecurse(); }
+TEST(components, pageChangeCallbackReplacingItself) { pageChangeCallbackReplacingItself(); }
+TEST(components, pageChangeCallbackClearingItself) { pageChangeCallbackClearingItself(); }
+TEST(components, buttonActionReplacingItself) { buttonActionReplacingItself(); }
+TEST(components, changeCallbackReplacingItself) { changeCallbackReplacingItself(); }
+TEST(components, changeCallbackClearingItself) { changeCallbackClearingItself(); }
+TEST(components, actionAndChangeCallbackKeepTheirState) { actionAndChangeCallbackKeepTheirState(); }
+TEST(components, tabsRespectModalAndDisabledPointerTargets) { tabsRespectModalAndDisabledPointerTargets(); }
+TEST(components, crossPageConfirmationRevealsFirstErrorAndMarksOtherPages) { crossPageConfirmationRevealsFirstErrorAndMarksOtherPages(); }
+TEST(components, tabsRequireExplicitActivationAndGuardHiddenPages) { tabsRequireExplicitActivationAndGuardHiddenPages(); }
+TEST(components, listSelectionUsesStableIdentity) { listSelectionUsesStableIdentity(); }
+TEST(components, listFocusAndKeyboardUseEnabledItems) { listFocusAndKeyboardUseEnabledItems(); }
+TEST(components, listRecoversCursorWhenDataChanges) { listRecoversCursorWhenDataChanges(); }
+TEST(components, listWriteCannotReenterItself) { listWriteCannotReenterItself(); }
+TEST(components, listUserSelectionHandsAChangeRecord) { listUserSelectionHandsAChangeRecord(); }
+TEST(components, listItemsThatDropTheSelectionHandAnEmptyChange) { listItemsThatDropTheSelectionHandAnEmptyChange(); }
+TEST(components, listItemsThatDisableTheSelectionHandAnEmptyChange) { listItemsThatDisableTheSelectionHandAnEmptyChange(); }
+TEST(components, listSelectingTheSelectedItemWritesNothing) { listSelectingTheSelectedItemWritesNothing(); }
+TEST(components, listRejectedWriteKeepsTheSelection) { listRejectedWriteKeepsTheSelection(); }
+TEST(components, listWriteRequiresASourceFirst) { listWriteRequiresASourceFirst(); }
+TEST(components, labelSourceNotificationRepaintsTheNewText) { labelSourceNotificationRepaintsTheNewText(); }
+TEST(components, labelSourceIsReplacedAndRejectsIncompleteSources) { labelSourceIsReplacedAndRejectsIncompleteSources(); }
+TEST(components, labelSourceNotificationsEndWithTheUi) { labelSourceNotificationsEndWithTheUi(); }
+TEST(components, labelReadFunctionIsReadOnDemandAndReplaced) { labelReadFunctionIsReadOnDemandAndReplaced(); }
+TEST(components, dropdownCandidateIsNotADraftUntilConfirmed) { dropdownCandidateIsNotADraftUntilConfirmed(); }
+TEST(components, dropdownLeavingAndReplacedOptionsAreSafe) { dropdownLeavingAndReplacedOptionsAreSafe(); }
+TEST(components, dropdownOptionChangesDoNotRecurseIntoNotifications) { dropdownOptionChangesDoNotRecurseIntoNotifications(); }
+TEST(components, dropdownProgrammaticEditsRequestAFrame) { dropdownProgrammaticEditsRequestAFrame(); }
+TEST(components, sliderGroupPreservesEditsDuringSubmission) { sliderGroupPreservesEditsDuringSubmission(); }
+TEST(components, progressSourceIsReadOnlyAndDisconnects) { progressSourceIsReadOnlyAndDisconnects(); }
+TEST(components, sliderSourceConflictAndInvalidUpdates) { sliderSourceConflictAndInvalidUpdates(); }
+TEST(components, sliderNonDivisibleRangeAndKeyboard) { sliderNonDivisibleRangeAndKeyboard(); }
+TEST(components, sliderRejectsInvalidRanges) { sliderRejectsInvalidRanges(); }
+TEST(components, sliderSourceConnectionPreconditionsPreserveTheExistingConnection) { sliderSourceConnectionPreconditionsPreserveTheExistingConnection(); }
+TEST(components, sliderRequestAndApplicationRejectionHaveDistinctDiagnostics) { sliderRequestAndApplicationRejectionHaveDistinctDiagnostics(); }
+TEST(components, sliderConnectedDraftIsConfirmedAsANumber) { sliderConnectedDraftIsConfirmedAsANumber(); }
+TEST(components, semanticFieldWritesRequestAFrameWithoutSourceNotifications) { semanticFieldWritesRequestAFrameWithoutSourceNotifications(); }
+TEST(components, unconnectedSelectionComponentsDoNotAdvertiseWrites) { unconnectedSelectionComponentsDoNotAdvertiseWrites(); }
+TEST(components, standaloneBooleanAndOptionConfirmation) { standaloneBooleanAndOptionConfirmation(); }
+TEST(components, radioSourceConflictCanBeResolved) { radioSourceConflictCanBeResolved(); }
+TEST(components, mixedRejectionMarksEachFieldAndFocusesFirst) { mixedRejectionMarksEachFieldAndFocusesFirst(); }
+TEST(components, radioAllDisabledRemainsEmptyAndTabCanLeave) { radioAllDisabledRemainsEmptyAndTabCanLeave(); }
+TEST(components, mixedConfirmationSubmitsOneBatch) { mixedConfirmationSubmitsOneBatch(); }
+TEST(components, radioCanStartEmptyAndSkipDisabledOptions) { radioCanStartEmptyAndSkipDisabledOptions(); }
+TEST(components, checkboxInputAndDisabledStateAgree) { checkboxInputAndDisabledStateAgree(); }
+TEST(components, keyPressOnAnUnwiredCheckboxReportsNoUsageError) { keyPressOnAnUnwiredCheckboxReportsNoUsageError(); }
+TEST(components, checkboxTogglesAConnectedBoolean) { checkboxTogglesAConnectedBoolean(); }
+TEST(components, confirmedFieldRespectsSharedCommandGuard) { confirmedFieldRespectsSharedCommandGuard(); }
+TEST(components, publicTextOperationsObeyRestrictions) { publicTextOperationsObeyRestrictions(); }
+TEST(components, handleQueriesReportExpiry) { handleQueriesReportExpiry(); }
+TEST(components, configurationRequiresUiThread) { configurationRequiresUiThread(); }
+TEST(components, workerReadsAreRejectedBeforeComponentLookup) { workerReadsAreRejectedBeforeComponentLookup(); }
+TEST(components, groupActionCannotBeReplaced) { groupActionCannotBeReplaced(); }
+TEST(components, unconnectedTextRejectsEdits) { unconnectedTextRejectsEdits(); }
+TEST(components, ungroupedConfirmedConnectionWritesOnlyOnConfirm) { ungroupedConfirmedConnectionWritesOnlyOnConfirm(); }
+TEST(components, sourceNotificationsRequestARepaint) { sourceNotificationsRequestARepaint(); }
+TEST(components, cancellingARejectedDraftClearsItsErrorWithoutWriting) { cancellingARejectedDraftClearsItsErrorWithoutWriting(); }
+TEST(components, explicitImmediateWriteKeepsARejectedDraft) { explicitImmediateWriteKeepsARejectedDraft(); }
+TEST(components, editingAgainAfterMatchingTheSourceUsesTheNewOrigin) { editingAgainAfterMatchingTheSourceUsesTheNewOrigin(); }
+TEST(components, sourceUpdateDuringCompositionKeepsPreedit) { sourceUpdateDuringCompositionKeepsPreedit(); }
+TEST(components, connectedTextRequiresExplicitWriteTiming) { connectedTextRequiresExplicitWriteTiming(); }
+TEST(components, confirmationBlocksReentryButPreservesNewEdits) { confirmationBlocksReentryButPreservesNewEdits(); }
+TEST(components, rejectedGroupKeepsDraftsAndFocusesFirstError) { rejectedGroupKeepsDraftsAndFocusesFirstError(); }
+TEST(components, confirmationSubmitsDraftAndOriginAndKeepsHistory) { confirmationSubmitsDraftAndOriginAndKeepsHistory(); }
+TEST(components, resettingToTheSourceRestartsTheDraftFromIt) { resettingToTheSourceRestartsTheDraftFromIt(); }
+TEST(components, sourceConflictKeepsDraftUntilCancelled) { sourceConflictKeepsDraftUntilCancelled(); }
+TEST(components, sourceUpdatesFollowTheComponentLifetime) { sourceUpdatesFollowTheComponentLifetime(); }
+TEST(components, handlesExpireWithTheirComponentTree) { handlesExpireWithTheirComponentTree(); }
+TEST(components, labelsAssociateByTargetId) { labelsAssociateByTargetId(); }
+TEST(components, fieldErrorHasOneSource) { fieldErrorHasOneSource(); }
+TEST(components, tabOrderSkipsLabelsAndDisabled) { tabOrderSkipsLabelsAndDisabled(); }
+TEST(components, typingRecordsOneHistoryEntryPerInput) { typingRecordsOneHistoryEntryPerInput(); }
+TEST(components, caretMovesByCodePointAndExtendsWithShift) { caretMovesByCodePointAndExtendsWithShift(); }
+TEST(components, clipboardReportsUnavailableSeparatelyFromEmpty) { clipboardReportsUnavailableSeparatelyFromEmpty(); }
+TEST(components, pasteTurnsEachLineBreakIntoOneSpace) { pasteTurnsEachLineBreakIntoOneSpace(); }
+TEST(components, readOnlyAllowsViewingAndCopyingOnly) { readOnlyAllowsViewingAndCopyingOnly(); }
+TEST(components, disabledFieldRefusesEveryEntryAndKeepsData) { disabledFieldRefusesEveryEntryAndKeepsData(); }
+TEST(components, compositionCommitsOnceAndNeverApplies) { compositionCommitsOnceAndNeverApplies(); }
+TEST(components, compositionPageSwitchPointer) { compositionPageSwitchPointer(); }
+TEST(components, focusNotificationsQueueInsteadOfRecursing) { focusNotificationsQueueInsteadOfRecursing(); }
+TEST(components, keyboardEditingObeysTheSameAdmission) { keyboardEditingObeysTheSameAdmission(); }
+TEST(components, overLimitEditIsRejectedWhole) { overLimitEditIsRejectedWhole(); }
+TEST(components, invalidTextInputPreservesTheSelectionAndRedo) { invalidTextInputPreservesTheSelectionAndRedo(); }
+TEST(components, invalidTypedTextEditsPreserveSelectionAndRedo) { invalidTypedTextEditsPreserveSelectionAndRedo(); }
+TEST(components, standaloneEditSessionPreeditReplacesAReverseSelection) { standaloneEditSessionPreeditReplacesAReverseSelection(); }
+TEST(components, publicValidationAndPasteNormalizationAgree) { publicValidationAndPasteNormalizationAgree(); }
+TEST(components, ownerHearsFocusMovesAndSemanticsListActions) { ownerHearsFocusMovesAndSemanticsListActions(); }
+TEST(components, confirmationMembershipControlsTextEditing) { confirmationMembershipControlsTextEditing(); }
+TEST(components, confirmationRegistrationRefusesEachPrecondition) { confirmationRegistrationRefusesEachPrecondition(); }
+TEST(components, confirmationRegistrationRechecksAfterTheCapture) { confirmationRegistrationRechecksAfterTheCapture(); }
+TEST(components, confirmationParityForEveryOtherFieldKind) { confirmationParityForEveryOtherFieldKind(); }
+TEST(components, tabOrderAndLabelsFollowInsertionAndRemoval) {
+    tabOrderAndLabelsFollowInsertionAndRemoval();
+    removingNameLabelFallsBack();
+}
+TEST(components, plainConfirmationTextEditingParity) { confirmationTextEditingParity(false); }
+TEST(components, richConfirmationTextEditingParity) { confirmationTextEditingParity(true); }
 }

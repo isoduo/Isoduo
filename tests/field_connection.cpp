@@ -1,5 +1,5 @@
-// The data connection rules every field shares (ADR 0004, ADR 0022), run once per field kind and observed only through
-// the public handle and the semantic tree.
+#include <gtest/gtest.h>
+// Data connection rules observed through public handles, semantics, application callbacks and repaint requests.
 #include "check.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
@@ -523,6 +523,142 @@ template <class Kind> void groupSubmitThrows() {
     check(stop && stop->where == "connectConfirmation: submit" && stop->message == "submit failed", "The UI stops");
 }
 
+// A group of two members: the submit callback can replace the source of the first one; the second keeps its own.
+template <class Kind> struct ReplacingGroup {
+    // A source's owner outlives the Ui, which cancels its subscription when it is destroyed.
+    Model<typename Kind::Value> keptModel{Kind::first, {}, 0};
+    Model<typename Kind::Value> next{Kind::first, {}, 0};
+    Model<typename Kind::Value> middle{Kind::second, {}, 0};
+    Fixture<Kind> f;
+    typename Kind::Handle kept = Kind::add(*f.ui, "kept");
+    ButtonHandle apply = test::requireValue(f.ui->addButton({.id = "apply"}));
+    ConfirmationResult answer{{Status::ok, u"Saved"}, {}};
+    std::function<void()> during{};  // runs inside the next submission only
+    std::vector<Record<Kind>> handed{};
+    int calls = 0;
+
+    // Connects both members with a draft of the second value over a source holding the first one.
+    void connect(const Source<typename Kind::Value>& source) {
+        check(bool(f.field.connectSource(source)) && bool(kept.connectSource(keptModel.source())), "The sources connect");
+        check(bool(f.ui->connectConfirmation(apply, {f.field, kept}, [this](const std::vector<ConfirmFieldChange>& changes) {
+            ++calls;
+            handed.clear();
+            for (const auto& change : changes) handed.push_back(std::get<Record<Kind>>(change));
+            if (during) std::exchange(during, {})();
+            return answer;
+        })), "Connect the group");
+        Kind::edit(f.field);
+        Kind::edit(kept);
+    }
+    void replaceWith(const Source<typename Kind::Value>& source) {
+        check(bool(f.field.connectSource(source)), "Replace the source during the submission");
+    }
+    bool record(std::size_t index, typename Kind::Value value, typename Kind::Value origin) const {
+        return handed.size() == 2 && handed[index].value == value && handed[index].origin == origin;
+    }
+};
+
+template <class Kind> std::u16string errorOf(const typename Kind::Handle& field) {
+    return test::requireValue(field.describe()).error;
+}
+template <class Kind> bool focused(const typename Kind::Handle& field) { return test::requireValue(field.describe()).focused; }
+
+enum class ReplacementKind { once, twice, sameSource };
+
+template <class Kind> void groupAcceptanceLeavesAReplacedMember() {
+    for (const auto replacement : {ReplacementKind::once, ReplacementKind::twice, ReplacementKind::sameSource}) {
+        ReplacingGroup<Kind> g;
+        const auto original = g.f.model.source();
+        g.connect(original);
+        g.during = [&] {
+            if (replacement == ReplacementKind::sameSource) return g.replaceWith(original);
+            if (replacement == ReplacementKind::twice) g.replaceWith(g.middle.source());
+            g.replaceWith(g.next.source());
+        };
+        const auto saved = g.apply.invoke();
+        check(saved && saved.message == u"Saved" && g.calls == 1, "The callback completes once and answers the button");
+        check(g.f.shows(Kind::second) && !g.f.conflicted() && errorOf<Kind>(g.f.field).empty(),
+              "The replaced member keeps its draft, with the origin the old batch found");
+        check(bool(g.apply.invoke()) && g.record(0, Kind::second, Kind::first),
+              "The replaced member's next record does not start from the old batch");
+        check(g.record(1, Kind::second, Kind::second), "The member that kept its source starts from the accepted value");
+    }
+}
+
+template <class Kind> void groupRejectionLeavesAReplacedMember() {
+    ReplacingGroup<Kind> g;
+    g.connect(g.f.model.source());
+    g.answer = {{Status::invalidValue, u"Rejected"}, {{g.kept, u"Kept rejected"}, {g.f.field, u"Old rejected"}}};
+    g.during = [&] { g.replaceWith(g.next.source()); };
+    const auto refused = g.apply.invoke();
+    check(refused.status == Status::invalidValue && refused.message == u"Rejected" && g.calls == 1,
+          "The button answers with the refusal");
+    check(errorOf<Kind>(g.f.field).empty() && !focused<Kind>(g.f.field), "The replaced member takes no error and no focus");
+    check(errorOf<Kind>(g.kept) == u"Kept rejected" && focused<Kind>(g.kept),
+          "The first refused member that is still current takes the focus");
+    check(g.f.shows(Kind::second), "The replaced member keeps its draft");
+
+    // With no other refused member, the focus stays where it was.
+    ReplacingGroup<Kind> only;
+    only.connect(only.f.model.source());
+    only.answer = {{Status::invalidValue, u"Rejected"}, {{only.f.field, u"Old rejected"}}};
+    only.during = [&] { only.replaceWith(only.next.source()); };
+    check(!only.apply.invoke() && errorOf<Kind>(only.f.field).empty() && !focused<Kind>(only.f.field) &&
+              !focused<Kind>(only.kept),
+          "A refusal of only a replaced member moves no focus");
+}
+
+// A replacement that fails keeps the source that was submitted, so the batch still applies to the member.
+void groupAcceptsAMemberWhoseReplacementFailed() {
+    ReplacingGroup<Checkbox> g;
+    g.connect(g.f.model.source());
+    g.during = [&] {
+        const Source<bool> failing{[] { return false; }, [](std::function<void()>) -> std::function<void()> {
+                                       throw std::runtime_error("subscribe failed");
+                                   }};
+        check(g.f.field.connectSource(failing).status == Status::failed, "The replacement fails");
+    };
+    check(bool(g.apply.invoke()) && bool(g.apply.invoke()) && g.record(0, Checkbox::second, Checkbox::second),
+          "The member's accepted value is its next origin");
+}
+
+// The new source's own error stays: the accepted old batch does not clear it.
+void groupAcceptanceKeepsTheErrorOfAReplacedSource() {
+    ReplacingGroup<Slider> g;
+    g.connect(g.f.model.source());
+    std::u16string refusal;
+    g.during = [&] {
+        g.replaceWith(g.next.source());
+        g.next.value = 99;  // outside the slider's range
+        g.next.changed();
+        refusal = errorOf<Slider>(g.f.field);
+    };
+    check(bool(g.apply.invoke()) && !refusal.empty() && errorOf<Slider>(g.f.field) == refusal,
+          "The accepted old batch leaves the new source's error");
+}
+
+// The member is left as a single-field confirm leaves one whose writer replaced its source, also when the new source
+// holds a value of its own.
+template <class Kind> void groupLeavesAReplacedMemberAsASingleConfirmDoes() {
+    ReplacingGroup<Kind> g;
+    g.next.value = Kind::third;
+    g.connect(g.f.model.source());
+    g.during = [&] { g.replaceWith(g.next.source()); };
+    check(bool(g.apply.invoke()) && bool(g.apply.invoke()), "Both batches are accepted");
+
+    Model<typename Kind::Value> next{Kind::third, {}, 0};
+    Fixture<Kind> single;
+    Write<Kind> write{single};
+    check(bool(single.field.connectSource(single.model.source())) && bool(single.field.connectConfirmed(write.callback())),
+          "Connect a single field");
+    Kind::edit(single.field);
+    write.during = [&] { check(bool(single.field.connectSource(next.source())), "Replace the source"); };
+    check(bool(single.field.confirm()), "The single write is accepted");
+    check(bool(single.field.confirm()) && write.last && g.handed.size() == 2 && g.handed[0].value == write.last->value &&
+              g.handed[0].origin == write.last->origin && g.handed[0].origin == Kind::first,
+          "Group and single confirmation hand over the same next record");
+}
+
 // One batch of every kind a group takes: one entry receives them in group order, and answers for all of them or names
 // the fields it refuses.
 void groupSubmitsEveryKindAsOneBatch() {
@@ -583,6 +719,34 @@ void groupSubmitsEveryKindAsOneBatch() {
     check(bool(apply.invoke()) && calls == 2 && handed(false), "A refused batch adopts no draft");
     check(error(box).empty() && error(dropdown).empty(), "Accepting the batch clears the errors");
     check(bool(apply.invoke()) && handed(true), "An accepted batch makes every submitted value an origin");
+}
+
+void groupAcceptsSubmittedTextWhileNewerEditsSurvive() {
+    Fixture<PlainText> f;
+    auto apply = test::requireValue(f.ui->addButton({.id = "apply"}));
+    check(bool(f.field.connectSource(f.model.source())), "Connect the text source");
+    int calls = 0;
+    check(bool(f.ui->connectConfirmation(apply, {f.field}, [&](const auto& changes) {
+        check(changes.size() == 1, "One field participates");
+        const auto& change = std::get<Change<TextFieldHandle>>(changes.front());
+        if (++calls == 1) {
+            check(apply.invoke().status == Status::busy, "The running Apply button rejects reentry");
+            check(bool(f.field.setValue(u"newer")), "Edit again during submission");
+            f.publish(u"source");
+            check(change.value == u"submitted" && change.origin == PlainText::first,
+                  "Editing and source notifications leave the submitted record intact");
+        } else {
+            check(change.value == u"newer" && change.origin == u"submitted",
+                  "Only the submitted value becomes the next origin");
+        }
+        return ConfirmationResult{{Status::ok, u"Saved"}, {}};
+    })), "Connect Apply");
+    check(bool(f.field.setValue(u"submitted")), "Edit the text before Apply");
+    const auto saved = apply.invoke();
+    check(saved && saved.message == u"Saved" && calls == 1 && f.shows(u"newer"),
+          "Apply keeps the callback result and the newer draft");
+    check(bool(apply.invoke()) && calls == 2, "Submit the newer draft separately");
+    check(bool(f.field.undo()) && f.shows(u"submitted"), "Text undo still reaches the previous draft");
 }
 
 template <class Kind> void failedSubscribeLeavesTheUiRunning() {
@@ -989,40 +1153,259 @@ void labelReadReplacingItsSource() {
         check(test::requireValue(label.describe()).value == u"new", "The new source takes effect afterwards");
     }
 }
+void growDisplayFixture(Ui& ui);
 void progressReadReplacingItsSource() {
     Replacing replacing;
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     const auto progress = test::requireValue(ui.addProgress({.id = "progress", .label = u"Progress"}));
     check(bool(progress.connectSource({replacing.answering(10), test::ignoreNotifications})), "Connect");
-    replacing.replace = [&] { check(bool(progress.connectSource(constantSource(90))), "Reconnect inside read"); };
+    replacing.replace = [&] {
+        growDisplayFixture(ui);
+        check(bool(progress.connectSource(constantSource(90))), "Reconnect inside read");
+    };
     replacing.armed = true;
     check(test::requireValue(progress.describe()).numericValue == 10, "The read in progress answers");
     replacing.expectSurvived("The progress bar's running read outlives its replacement");
     check(test::requireValue(progress.describe()).numericValue == 90, "The new source takes effect afterwards");
+}
+void growDisplayFixture(Ui& ui) {
+    for (int i = 0; i != 32; ++i)
+        test::requireValue(ui.addLabel({.id = "extra" + std::to_string(i)}));
+}
+void displayReadKeepsOriginalInstance() {
+    int reads = 0, newReads = 0, cancellations = 0, repaints = 0;
+    std::function<void()> obsolete;
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto original = test::requireValue(ui.addLabel({.id = "display"}));
+    Result removal;
+    Source<std::u16string> source{[&] {
+        ++reads;
+        growDisplayFixture(ui);
+        removal = original.remove();
+        return std::u16string(u"before");
+    }, [&](std::function<void()> notify) -> std::function<void()> {
+        obsolete = std::move(notify);
+        return [&] { ++cancellations; };
+    }};
+    check(bool(original.connectSource(std::move(source))), "connect the original display");
+    check(reads == 0, "connecting does not read the display");
+    check(original.describe().status == Status::notFound && removal && reads == 1 &&
+          cancellations == 1, "one on-demand read can grow the UI and remove its original");
+    const auto replacement = test::requireValue(ui.addLabel({.id = "display"}));
+    check(bool(replacement.connectSource([&] { ++newReads; return std::u16string(u"after"); })),
+          "connect the display reusing the ID");
+    detail::access(ui).onInvalidate([&] { ++repaints; });
+    obsolete();
+    check(original.describe().status == Status::notFound && newReads == 0 && repaints == 0,
+          "old handles and notifications cannot reach the replacement");
+    check(test::requireValue(replacement.describe()).value == u"after" && newReads == 1,
+          "the fresh handle performs one read of the replacement");
+    owner.reset();
+    check(cancellations == 1, "the original subscription was canceled exactly once");
 }
 // Every path on which a list reads its source.
 void listReadReplacingItsSource() {
     const std::optional<OptionValue> first{{"a"}}, second{{"b"}};
     const std::vector<OptionItem> items{{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}};
     const std::pair<const char*, std::function<void(const ListHandle&)>> paths[] = {
-        {"describe", [](const ListHandle& list) { (void)list.describe(); }},
-        {"select", [](const ListHandle& list) { check(bool(list.select({"b"})), "Select"); }},
-        {"setItems", [&](const ListHandle& list) { check(bool(list.setItems(items)), "Replace the items"); }},
+        {"describe", [](const ListHandle& list) {
+            const auto shown = test::requireValue(list.describe()).items;
+            check(shown.size() == 2 && shown[0].selected && !shown[1].selected,
+                  "The current snapshot keeps the selection returned by the running reader");
+        }},
+        {"select different", [](const ListHandle& list) {
+            check(list.select({"b"}).status == Status::busy, "A stale origin cannot start a selection write");
+        }},
+        {"select same", [](const ListHandle& list) {
+            check(list.select({"a"}).status == Status::busy, "A stale origin cannot make selection a no-op");
+        }},
+        {"keep selected item", [](const ListHandle& list) {
+            check(list.setItems({{{"a"}, u"Changed"}, {{"b"}, u"Beta"}}).status == Status::busy,
+                  "A stale selection prevents item replacement even when it would stay offered");
+        }},
+        {"drop selected item", [](const ListHandle& list) {
+            check(list.setItems({{{"b"}, u"Beta"}}).status == Status::busy,
+                  "A stale selection cannot start a clearing write");
+        }},
         {"focus", [](const ListHandle& list) { check(bool(list.focus()), "Focus"); }},
     };
     for (const auto& [name, path] : paths) {
         Replacing replacing;
         auto uiOwner = test::createUi(); auto& ui = *uiOwner;
         const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"}, items));
-        check(bool(list.connectSource({replacing.answering(first), test::ignoreNotifications})), "Connect");
-        check(bool(list.connectImmediate([](const Change<ListHandle>&) { return Result{}; })), "Connect a write");
-        replacing.replace = [&] { check(bool(list.connectSource(constantSource(second))), "Reconnect inside read"); };
+        int oldReads = 0, newReads = 0, readsAtReplacement = 0;
+        auto read = [&, answer = replacing.answering(first)] { ++oldReads; return answer(); };
+        check(bool(list.connectSource({std::move(read), test::ignoreNotifications})), "Connect");
+        int writes = 0;
+        std::optional<OptionValue> writtenOrigin;
+        check(bool(list.connectImmediate([&](const Change<ListHandle>& change) {
+            ++writes;
+            writtenOrigin = change.origin;
+            return Result{};
+        })), "Connect a write");
+        replacing.replace = [&] {
+            check(bool(list.connectSource({[&] { ++newReads; return second; }, test::ignoreNotifications})),
+                  "Reconnect inside read");
+            readsAtReplacement = newReads;
+        };
+        const std::string_view operation = name;
+        const bool writeOperation = operation != "describe" && operation != "focus";
+        if (writeOperation)
+            check(bool(list.focus(operation == "select same" ? *second : *first)), "Place the candidate before the write");
+        const auto candidate = test::requireValue(list.describe()).candidate;
+        const int readsBeforeOperation = oldReads;
         replacing.armed = true;
         path(list);
         replacing.expectSurvived(name);
-        const auto shown = test::requireValue(list.describe()).items;
-        check(shown.size() == 2 && !shown[0].selected && shown[1].selected, "The new source takes effect afterwards");
+        if (writeOperation)
+            check(oldReads == readsBeforeOperation + 1 && newReads == readsAtReplacement, "The pending operation does not retry");
+        const auto snapshot = test::requireValue(list.describe());
+        const auto& shown = snapshot.items;
+        check(writes == 0, "The operation did not invoke a writer");
+        check(shown.size() == 2 && shown[0].label == u"Alpha" && !shown[0].selected && shown[1].selected,
+              "The original items remain and the new source takes effect afterwards");
+        if (writeOperation) {
+            check(snapshot.candidate == candidate, "The aborted operation leaves the candidate in place");
+            check(bool(list.select(*first)) && writes == 1 && writtenOrigin == second,
+                  "An independent selection writes once with the replacement source as origin");
+        }
     }
+}
+
+void listWriterReplacingItsSource() {
+    for (const bool accept : {false, true}) {
+        auto uiOwner = test::createUi();
+        auto& ui = *uiOwner;
+        const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"},
+            {{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}, {{"c"}, u"Gamma"}}));
+        const std::optional<OptionValue> origin{{"a"}}, desired{{"b"}}, replacement{{"c"}};
+        check(bool(list.connectSource(constantSource(origin))), "Connect the original source");
+        int writes = 0;
+        const Result expected = accept ? Result{} : Result{Status::invalidValue, u"Declined"};
+        check(bool(list.connectImmediate([&](const Change<ListHandle>& change) {
+            ++writes;
+            check(change.field == list && change.origin == origin && change.value == desired, "The writer gets the live origin");
+            check(bool(list.connectSource(constantSource(replacement))), "Reconnect inside the writer");
+            return expected;
+        })), "Connect a write");
+        const auto result = ui.semantics().perform({"list", *desired}, Verb::select);
+        check(result.status == expected.status && result.message == expected.message && writes == 1,
+              "The semantic selection returns the result of its single write");
+        const auto shown = test::requireValue(list.describe());
+        check(shown.items[2].selected, "The replacement source supplies subsequent selections");
+    }
+}
+
+// The typed calls that write: select(), which would move the candidate afterwards, and the clearing write of setItems().
+void listTypedWritersReplacingTheirSource() {
+    const std::optional<OptionValue> first{{"a"}}, second{{"b"}}, third{{"c"}};
+    for (const bool clearing : {false, true}) {
+        for (const bool accept : {false, true}) {
+            auto uiOwner = test::createUi();
+            auto& ui = *uiOwner;
+            const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"},
+                {{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}, {{"c"}, u"Gamma"}}));
+            check(bool(list.connectSource(constantSource(first))), "Connect the original source");
+            const std::optional<OptionValue> desired = clearing ? std::nullopt : second;
+            const Result expected = accept ? Result{} : Result{Status::invalidValue, u"Declined"};
+            std::vector<Change<ListHandle>> written;
+            check(bool(list.connectImmediate([&](const Change<ListHandle>& change) {
+                written.push_back(change);
+                if (written.size() != 1) return Result{};
+                check(bool(list.connectSource(constantSource(third))) && bool(list.focus(*third)),
+                      "Reconnect and move the candidate inside the writer");
+                return expected;
+            })), "Connect a write");
+            check(bool(list.focus(*first)), "Place the original candidate");
+            const auto result = clearing ? list.setItems({{{"b"}, u"Beta"}, {{"c"}, u"Gamma"}}) : list.select(*second);
+            check(result.status == expected.status && result.message == expected.message,
+                  "The typed call returns the writer's own answer");
+            check(written.size() == 1 && written[0].field == list && written[0].origin == first &&
+                      written[0].value == desired,
+                  "The writer runs once with the origin read before it");
+            const auto shown = test::requireValue(list.describe());
+            // An accepted clearing write lets the item replacement finish; a declined one leaves the items alone.
+            const std::size_t count = clearing && accept ? 2 : 3;
+            check(shown.items.size() == count && shown.items.back().selected && shown.candidate == third,
+                  "The new connection's selection and candidate remain");
+            check(bool(list.select(*second)) && written.size() == 2 && written[1].origin == third,
+                  "The next write starts from the new source's selection");
+        }
+    }
+}
+
+// The read that prepares a write fails: the reader throws, which stops the Ui. Nothing is written or read again, and
+// another Ui carries on.
+void listSelectionReadFailing() {
+    const std::optional<OptionValue> first{{"a"}}, second{{"b"}};
+    const std::vector<OptionItem> items{{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}};
+    struct Path {
+        std::string_view site;
+        std::function<Result(const ListHandle&)> run;
+        std::optional<OptionValue> written;
+    };
+    const Path paths[] = {
+        {"ListHandle::select: read", [](const ListHandle& list) { return list.select({"b"}); }, second},
+        {"ListHandle::setItems: read", [](const ListHandle& list) { return list.setItems({{{"b"}, u"Beta"}}); },
+         std::nullopt},
+    };
+    for (const auto& path : paths) {
+        auto uiOwner = test::createUi();
+        auto& ui = *uiOwner;
+        const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"}, items));
+        int reads = 0, writes = 0;
+        bool failing = false;
+        check(bool(list.connectSource({[&] {
+            ++reads;
+            if (failing) throw std::runtime_error("read failed");
+            return first;
+        }, test::ignoreNotifications})), "Connect");
+        check(bool(list.connectImmediate([&](const Change<ListHandle>&) { ++writes; return Result{}; })), "Connect a write");
+        const int readsBefore = reads;
+        failing = true;
+        const auto result = path.run(list);
+        check(result.status == Status::failed && result.message.empty(), "The call reports the failure");
+        const auto& stop = ui.stopReason();
+        check(stop && stop->where == path.site && stop->message == "read failed", "The preparing read stops the Ui");
+        check(reads == readsBefore + 1 && writes == 0, "The read is not retried and nothing is written");
+
+        auto otherOwner = test::createUi();
+        const auto other = test::requireValue(otherOwner->addList({.id = "list", .label = u"List"}, items));
+        std::vector<std::optional<OptionValue>> otherWritten;
+        check(bool(other.connectSource(constantSource(first))) &&
+                  bool(other.connectImmediate([&](const Change<ListHandle>& change) {
+                      otherWritten.push_back(change.value);
+                      return Result{};
+                  })),
+              "Connect another list");
+        check(bool(path.run(other)) && otherWritten.size() == 1 && otherWritten[0] == path.written,
+              "The same operation works in another Ui");
+    }
+}
+
+void semanticListSelectionKeepsNestedCandidate() {
+    auto uiOwner = test::createUi();
+    auto& ui = *uiOwner;
+    const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"},
+        {{{"a"}, u"Alpha"}, {{"b"}, u"Beta"}, {{"c"}, u"Gamma"}}));
+    const std::optional<OptionValue> oldSelection{{"a"}}, newSelection{{"c"}};
+    int beforeReplacement = 0, writes = 0;
+    auto read = [&] {
+        // The semantic call reads once to resolve the item before it reads the write origin.
+        if (beforeReplacement > 0 && --beforeReplacement == 0) {
+            check(bool(list.connectSource(constantSource(newSelection))), "Reconnect during the origin read");
+            check(bool(list.focus(*newSelection)), "Move the candidate in the nested call");
+        }
+        return oldSelection;
+    };
+    check(bool(list.connectSource({read, test::ignoreNotifications})), "Connect the original source");
+    check(bool(list.connectImmediate([&](const Change<ListHandle>&) { ++writes; return Result{}; })), "Connect a write");
+    check(bool(list.focus(*oldSelection)), "Place the original candidate");
+    beforeReplacement = 2;
+    check(ui.semantics().perform({"list", OptionValue{"b"}}, Verb::select).status == Status::busy && writes == 0,
+          "The semantic selection aborts before writing");
+    check(test::requireValue(list.describe()).candidate == newSelection, "The nested candidate remains in effect");
 }
 // A field keeps what its source last answered, so the answer of a read that replaced the source must not overwrite what
 // the new source has given meanwhile. The read runs for the connection and for each notification.
@@ -1062,6 +1445,10 @@ void fieldReadsReplacingTheirSource() {
                                     u"10", u"90", whileConnecting);
         fieldReadReplacingItsSource(test::requireValue(ui.addTextField({.id = "text", .label = u"Text"})),
                                     std::u16string(u"old"), std::u16string(u"new"), u"old", u"new", whileConnecting);
+        const auto rich = RichTextKind::add(ui, "rich");
+        fieldReadReplacingItsSource(rich, RichTextKind::first, RichTextKind::third, u"alpha", u"alpha", whileConnecting);
+        check(test::requireValue(rich.draft()) == RichTextKind::third,
+              "Even when the text matches, the field keeps the replacement's styles");
     }
 }
 // What a mutable read keeps between calls stays with it: the function is never copied for a read.
@@ -1237,6 +1624,366 @@ template <class Kind> constexpr int readsWhileConnecting() {
     if constexpr (requires { Kind::readsWhileConnecting; }) return Kind::readsWhileConnecting;
     else return Kind::readsBeforeSubscribe + 1;
 }
+
+// Without semantic subscribers, a snapshot reads labels, progress and lists on demand. A list also
+// reads on installation and notification, like the fields that keep a draft.
+template <class Kind> void sourceReadsAndRepaints() {
+    constexpr int onConnect = readsWhileConnecting<Kind>();
+    constexpr int onDescribe = keepsDraft<Kind> ? 0 : 1;
+    constexpr int onNotify = onConnect == 0 ? 0 : 1;
+    NestingSource<typename Kind::Value> first{Kind::first}, second{Kind::second};
+    int repaints = 0, writes = 0;
+    auto ui = test::createUi();
+    const auto component = Kind::add(*ui);
+    detail::access(*ui).onInvalidate([&] { ++repaints; });
+    const auto expectSnapshot = [&](const auto& source) {
+        const int before = source.reads;
+        check(Kind::shown(test::requireValue(component.describe())) == source.value, "The current value is shown");
+        check(source.reads == before + onDescribe && repaints == 0, "A snapshot reads only on demand and never repaints");
+    };
+    check(bool(component.connectSource(first.source())), "Connect the first source");
+    check(first.reads == onConnect && std::exchange(repaints, 0) == 1, "Initial reads and one repaint");
+    expectSnapshot(first);
+    constexpr bool writable = requires { Kind::immediateWriteSite; };
+    if constexpr (writable) {
+        check(bool(component.connectImmediate([&](const auto&) { ++writes; return Result{}; })), "Connect a writer");
+        repaints = 0;
+    }
+    const int previousReads = first.reads;
+    check(bool(component.connectSource(second.source())), "Replace the source");
+    check(first.cancelled == 1 && second.live() == 1, "Only the replacement stays subscribed");
+    check(second.reads == onConnect && std::exchange(repaints, 0) == 1, "Replacement reads and one repaint");
+    expectSnapshot(second);
+
+    const int before = second.reads;
+    second.value = Kind::first;
+    second.changed();
+    check(second.reads == before + onNotify && std::exchange(repaints, 0) == 1, "Notification reads and one repaint");
+    expectSnapshot(second);
+    check(first.reads == previousReads, "Replacement and refresh leave the old reader alone");
+    if constexpr (writable) {
+        check(writes == 0, "Source updates never invoke the writer");
+        Kind::edit(component);
+        check(writes == 1, "The next edit still uses the independently connected writer");
+    }
+    ui.reset();
+    check(first.cancelled == 1 && second.cancelled == 1, "Each subscription ends once");
+}
+
+void notificationDisplacedDuringSemanticCapture() {
+    NestingSource<bool> original{false}, replacement{true};
+    bool armed = false;
+    Result nested;
+    int repaints = 0;
+    Fixture<Checkbox> f;
+    check(bool(f.field.connectSource(original.source())), "Connect the original source");
+    const auto reader = test::requireValue(f.ui->addLabel({.id = "reader", .label = u"Reader"}));
+    check(bool(reader.connectSource([&] {
+        if (std::exchange(armed, false)) nested = f.field.connectSource(replacement.source());
+        return std::u16string(u"Reader");
+    })), "Connect a snapshot reader that replaces the source");
+    auto subscription = test::requireValue(f.ui->semantics().subscribe([](const SemanticEvent&) {}));
+    detail::access(*f.ui).onInvalidate([&] { ++repaints; });
+    armed = true;
+    original.changed();
+    check(!armed && bool(nested) && replacement.live() == 1, "Semantic capture installs the replacement");
+    check(replacement.reads == 1 && repaints == 1, "Only the nested installation reads and repaints");
+    check(f.shows(true), "The replacement value is shown");
+}
+
+void writerCompletesAcrossSourceReplacement() {
+    for (const bool accepts : {true, false}) {
+        NestingSource<bool> original{true}, replacement{true};
+        Fixture<Checkbox> f;
+        std::vector<Change<CheckboxHandle>> written;
+        Result nested;
+        check(bool(f.field.connectSource(original.source())), "Connect the original source");
+        check(bool(f.field.connectImmediate([&](const Change<CheckboxHandle>& change) {
+            written.push_back(change);
+            if (written.size() != 1) return Result{};
+            nested = f.field.connectSource(replacement.source());
+            return accepts ? Result{} : Result{Status::invalidValue, u"Writer refused"};
+        })), "Connect a writer that replaces its source");
+        const auto result = f.field.toggle();
+        check(bool(nested) && original.live() == 0 && replacement.live() == 1, "The new source stays current");
+        check(result.status == (accepts ? Status::ok : Status::invalidValue) &&
+              result.message == (accepts ? u"" : u"Writer refused"), "Return the original writer result");
+        check(written.size() == 1 && written.front().origin && !written.front().value,
+              "The original change is written once");
+        check(showsError(f, u""), "The displaced write does not set a validation error");
+        check(bool(f.field.toggle()) && written.size() == 2 && written.back().origin,
+              "The displaced write does not replace the current origin");
+    }
+}
+
+// The same for a text field, which has its own submit path. The new source holds a third value, so a result of the
+// displaced write that reached the field would show.
+template <class Kind> void textWriterCompletesAcrossSourceReplacement(const typename Kind::Value& third) {
+    for (const bool accepts : {true, false}) {
+        NestingSource<typename Kind::Value> original{Kind::first}, replacement{third};
+        Fixture<Kind> f;
+        std::vector<Record<Kind>> written;
+        Result nested;
+        check(bool(f.field.connectSource(original.source())), "Connect the original source");
+        check(bool(f.field.connectImmediate([&](const Record<Kind>& change) {
+            written.push_back(change);
+            if (written.size() != 1) return Result{};
+            nested = f.field.connectSource(replacement.source());
+            check(change.value == Kind::second && change.origin == Kind::first,
+                  "The running writer keeps its change record across the reconnection");
+            return accepts ? Result{} : Result{Status::invalidValue, u"Writer refused"};
+        })), "Connect a writer that replaces its source");
+        const auto result = Kind::tryEdit(f.field);
+        check(bool(nested) && original.live() == 0 && replacement.live() == 1, "The new source stays current");
+        check(result.status == (accepts ? Status::ok : Status::invalidValue) &&
+              result.message == (accepts ? u"" : u"Writer refused"), "Return the original writer result");
+        check(written.size() == 1 && written.front().value == Kind::second && written.front().origin == Kind::first,
+              "The original change is written once");
+        check(showsError(f, u""), "The displaced write does not set a validation error");
+        check(f.shows(Kind::second) && f.conflicted(), "The draft stays unaccepted against the new source's value");
+        check(bool(f.field.useLatest()) && f.shows(third) && !f.conflicted(), "The new source supplies the latest value");
+        check(bool(Kind::tryEdit(f.field)) && written.size() == 2 && written.back().origin == third,
+              "The next write starts from the new source's value");
+    }
+}
+
+void cancellationRemovingTheFieldSkipsRefresh() {
+    NestingSource<bool> first{true}, second{false}, replacement{true};
+    int repaints = 0, writes = 0, repaintsAfterRemoval = -1;
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto original = Checkbox::add(ui);
+    detail::access(ui).onInvalidate([&] { ++repaints; });
+    check(bool(original.connectSource(first.source())), "Connect the original source");
+    first.onCancel = [&] {
+        check(bool(original.remove()), "Remove the field from the displaced source's cancellation");
+        repaintsAfterRemoval = repaints;
+        first.changed();
+        second.changed();
+    };
+    second.onCancel = [&] {
+        check(repaints == repaintsAfterRemoval, "No source repaint intervenes before cancellation");
+    };
+    const auto installed = original.connectSource(second.source());
+    check(bool(installed) && first.cancelled == 1 && second.cancelled == 1,
+          "Replacement remains successful and both subscriptions cancel once");
+    check(first.reads == 1 && second.reads == 0, "Cancellation retires the field before its post-installation read");
+    const auto fresh = Checkbox::add(ui);
+    check(bool(fresh.connectSource(replacement.source())), "Connect the same-identifier replacement");
+    check(bool(fresh.connectImmediate([&](const auto&) { ++writes; return Result{}; })), "Connect its writer");
+    const auto before = repaints;
+    first.changed();
+    second.changed();
+    check(first.reads == 1 && second.reads == 0 && replacement.reads == 1 &&
+          repaints == before && writes == 0 && test::requireValue(fresh.draft()),
+          "Neither retired notification reaches the replacement");
+}
+
+void stoppedFieldConnectionEndsAtTeardown() {
+    NestingSource<bool> model{true};
+    int repaints = 0;
+    Fixture<Checkbox> f;
+    check(bool(f.field.connectSource(model.source())), "Install a field source");
+    detail::access(*f.ui).onInvalidate([&] { ++repaints; });
+    model.onRead = [](int) { throw std::runtime_error("field read failed"); };
+    model.changed();
+    check(bool(f.ui->stopReason()) && model.cancelled == 0, "A throwing field read stops the UI");
+    const int reads = model.reads, beforeRepaints = repaints;
+    model.changed();
+    f.ui.reset();
+    model.changed();
+    check(model.reads == reads && repaints == beforeRepaints && model.cancelled == 1,
+          "Stop and teardown suppress notifications and cancel the subscription once");
+}
+
+template <class Kind> void fieldNotificationRequiresCurrentInstallation() {
+    int reads = 0;
+    int repaints = 0;
+    int cancellations = 0;
+    int writes = 0;
+    bool earlyDidWork = false, cancellationDidWork = false;
+    std::vector<std::function<void()>> notifications;
+    using Value = typename Kind::Value;
+    Value first = Kind::first, second = Kind::second;
+    const auto didWork = [&](const auto& notify) {
+        const int beforeReads = reads, beforeRepaints = repaints, beforeWrites = writes;
+        notify();
+        return reads != beforeReads || repaints != beforeRepaints || writes != beforeWrites;
+    };
+    const auto source = [&](Value& value) -> Source<Value> {
+        return {[&, model = &value] { ++reads; return *model; }, [&](std::function<void()> notify) {
+            earlyDidWork |= didWork(notify);
+            notifications.push_back(notify);
+            return [&, notify] {
+                ++cancellations;
+                cancellationDidWork |= didWork(notify);
+            };
+        }};
+    };
+    const auto a = source(first);
+    Fixture<Kind> f;
+    detail::access(*f.ui).onInvalidate([&] { ++repaints; });
+    check(bool(f.field.connectSource(a)), "Install A");
+    check(bool(f.field.connectImmediate([&](const auto&) { ++writes; return Result{}; })), "Connect a writer");
+    check(bool(f.field.connectSource(source(second))), "Install B");
+    check(!earlyDidWork, "An early field notification does no work");
+    check(!cancellationDidWork, "A cancellation-time field notification does no work");
+    check(!didWork(notifications[0]), "A displaced notification does no work");
+    check(bool(f.field.connectSource(a)), "Reinstall A");
+    check(!didWork(notifications[0]), "The first installation of A stays displaced");
+    check(!didWork(notifications[1]), "The installation of B stays displaced");
+    check(f.shows(Kind::first), "Ignored notifications leave the installed value intact");
+    first = Kind::second;
+    const int beforeReads = reads, beforeRepaints = repaints;
+    notifications[2]();
+    check(reads == beforeReads + 1 && repaints == beforeRepaints + 1 && writes == 0,
+          "A current notification reads and repaints without writing");
+    check(f.shows(Kind::second), "The current notification updates the field");
+    f.ui.reset();
+    check(cancellations == 3 && !cancellationDidWork, "Each installation is cancelled once without notifying");
+}
+
+template <class Kind> void notificationRequiresCurrentInstallation() {
+    int repaints = 0;
+    int reads = 0;
+    int cancellations = 0;
+    int earlyRepaints = 0;
+    int cancellationRepaints = 0;
+    auto ui = test::createUi();
+    const auto component = Kind::add(*ui);
+    detail::access(*ui).onInvalidate([&] { ++repaints; });
+    std::vector<std::function<void()>> notifications;
+    const auto source = [&](typename Kind::Value value) -> Source<typename Kind::Value> {
+        return {[&, value] { ++reads; return value; }, [&](std::function<void()> notify) {
+            const int before = repaints;
+            notify();
+            earlyRepaints += repaints - before;
+            notifications.push_back(notify);
+            return [&, notify] {
+                ++cancellations;
+                const int beforeCancel = repaints;
+                notify();
+                cancellationRepaints += repaints - beforeCancel;
+            };
+        }};
+    };
+    const auto first = source(Kind::first);
+    check(bool(component.connectSource(first)), "Install A");
+    check(earlyRepaints == 0 && reads == 0, "A notification before installation does no work");
+    check(bool(component.connectSource(source(Kind::second))), "Install B");
+    check(bool(component.connectSource(first)), "Install A again");
+    check(earlyRepaints == 0 && cancellationRepaints == 0, "Notifications during subscription and cancellation do no work");
+    check(repaints == 3 && reads == 0 && cancellations == 2, "Only the installations ask for repaint");
+    notifications[0]();
+    notifications[1]();
+    check(repaints == 3 && reads == 0, "Earlier installations cannot notify");
+    notifications[2]();
+    check(repaints == 4 && reads == 0, "The current notification requests repaint without reading");
+    check(Kind::shown(test::requireValue(component.describe())) == Kind::first && reads == 1, "The latest source reads on demand");
+    reads = 0;
+    const auto trigger = test::requireValue(ui->addButton({.id = "remove", .label = u"Remove"}));
+    check(bool(trigger.bind([&] {
+        check(bool(component.remove()), "Accept component removal");
+        const int before = repaints;
+        notifications[2]();
+        check(repaints == before && reads == 0 && cancellations == 2, "Pending removal ignores notifications before cancellation");
+        return Result{};
+    })), "Connect removal action");
+    check(bool(trigger.invoke()), "Finish component removal");
+    check(cancellations == 3, "Removal cancels the latest subscription once");
+    const auto replacement = Kind::add(*ui);
+    check(bool(replacement.connectSource(source(Kind::second))), "Connect the replacement component");
+    const int afterRemoval = repaints;
+    notifications[2]();
+    check(repaints == afterRemoval && reads == 0, "A notification cannot reach a reused component ID");
+    ui.reset();
+    notifications[3]();
+    check(cancellations == 4 && repaints == afterRemoval && reads == 0,
+          "Shutdown cancels only the replacement and retires its notification");
+}
+
+void stoppedLabelConnectionEndsAtTeardown() {
+    int repaints = 0;
+    int cancellations = 0;
+    std::function<void()> notification;
+    const std::function<void()> cancel = [&] {
+        ++cancellations;
+        notification();
+    };
+    Source<std::u16string> source;
+    source.read = []() -> std::u16string { throw std::runtime_error("label read failed"); };
+    source.subscribe = [&](std::function<void()> changed) {
+        notification = std::move(changed);
+        return cancel;
+    };
+    auto ui = test::createUi();
+    const auto label = ShownLabel::add(*ui);
+    check(bool(label.connectSource(std::move(source))), "Subscribe to an on-demand reader");
+    detail::access(*ui).onInvalidate([&] { ++repaints; });
+    check(label.describe().status == Status::failed && ui->stopReason(), "A throwing read stops the UI");
+    const int afterStop = repaints;
+    notification();
+    check(repaints == afterStop && cancellations == 0, "A stopped label ignores notifications");
+    ui.reset();
+    notification();
+    check(repaints == afterStop && cancellations == 1, "Teardown cancels a stopped label's subscription once");
+}
+
+void labelSwitchesBetweenReaderAndSubscription() {
+    NestingSource<std::u16string> model{u"subscribed"};
+    int reads = 0, repaints = 0;
+    auto ui = test::createUi();
+    const auto label = ShownLabel::add(*ui);
+    detail::access(*ui).onInvalidate([&] { ++repaints; });
+    const auto read = [&] { ++reads; return std::u16string(u"bare"); };
+    check(bool(label.connectSource(read)) && reads == 0 && std::exchange(repaints, 0) == 1,
+          "A bare reader initially requests a repaint without reading");
+    check(test::requireValue(label.describe()).value == u"bare" && reads == 1, "The snapshot runs the bare reader");
+    check(bool(label.connectSource(model.source())) && model.reads == 0 && std::exchange(repaints, 0) == 1,
+          "Switching to a subscription requests a repaint without reading");
+    check(test::requireValue(label.describe()).value == u"subscribed" && model.reads == 1 && reads == 1,
+          "The snapshot now reads the subscribed source alone");
+    check(bool(label.connectSource(read)) && model.cancelled == 1 && reads == 1 && std::exchange(repaints, 0) == 1,
+          "Switching back cancels the subscription and requests a repaint without reading");
+    check(test::requireValue(label.describe()).value == u"bare" && reads == 2 && model.reads == 1,
+          "Only the bare reader supplies the next answer");
+    ui.reset();
+    check(model.cancelled == 1, "Shutdown leaves the cancelled subscription alone");
+}
+
+void richSourceEndsAtRemoval() {
+    NestingSource<RichText> old{RichTextKind::first}, current{RichTextKind::second};
+    int repaints = 0;
+    auto ui = test::createUi();
+    const auto field = RichTextKind::add(*ui);
+    const auto trigger = test::requireValue(ui->addButton({.id = "remove", .label = u"Remove"}));
+    check(bool(field.connectSource(old.source())), "Connect the original rich text source");
+    detail::access(*ui).onInvalidate([&] { ++repaints; });
+    check(bool(trigger.bind([&] {
+        const auto removed = field.remove();
+        if (!removed) return removed;
+        repaints = 0;
+        old.changed();
+        check(old.reads == 1 && repaints == 0 && old.cancelled == 0,
+              "A pending removal ignores notifications before cancelling the subscription");
+        return Result{};
+    })), "Remove the field during an application callback");
+    check(bool(trigger.invoke()) && old.cancelled == 1, "The safe point cancels the original subscription once");
+
+    const auto replacement = RichTextKind::add(*ui);
+    check(bool(replacement.connectSource(current.source())), "Connect the new field with the same ID");
+    current.value = RichTextKind::third;
+    repaints = 0;
+    old.changed();
+    check(old.reads == 1 && current.reads == 1 && repaints == 0, "The saved notification reaches neither field");
+    check(test::requireValue(replacement.draft()) == RichTextKind::second, "The replacement still shows its initial value");
+    current.changed();
+    check(current.reads == 2 && repaints == 1 && test::requireValue(replacement.draft()) == RichTextKind::third,
+          "The replacement follows its own notifications, including styles");
+    ui.reset();
+    check(old.cancelled == 1 && current.cancelled == 1, "Shutdown cancels only the replacement");
+}
+
 enum class NestedIn { capture, subscribe, cancel, read };
 // One rule for every component: what is installed last stays. The connection in progress installs its source once its
 // subscribe has returned, so it replaces one connected before that; one connected while it cancels the earlier source or
@@ -1303,6 +2050,43 @@ template <class Kind> void sourcesConnectedInsideAConnection() {
     for (int read = 1; read <= readsWhileConnecting<Kind>(); ++read) attempt(NestedIn::read, read);
     check(failures.empty(), failures.c_str());
 }
+// A failure must preserve the connection in effect when the subscription throws, even if it changed
+// since the outer call began.
+template <class Kind> void oneSubscriptionFailsDuringReplacement() {
+    using Value = typename Kind::Value;
+    for (const bool innerFails : {false, true}) {
+        NestingSource<Value> original{Kind::first}, outer{Kind::second}, inner{Kind::second};
+        int repaints = 0;
+        auto ui = test::createUi();
+        const auto component = Kind::add(*ui);
+        check(bool(component.connectSource(original.source())), "Install the original source");
+        detail::access(*ui).onInvalidate([&] { ++repaints; });
+        Result nested;
+        inner.onSubscribe = [&] { if (innerFails) throw std::runtime_error("inner subscribe"); };
+        outer.onSubscribe = [&] {
+            nested = component.connectSource(inner.source());
+            if (!innerFails) throw std::runtime_error("outer subscribe");
+        };
+        const auto result = component.connectSource(outer.source());
+        check(innerFails ? nested.status == Status::failed && bool(result)
+                         : bool(nested) && result.status == Status::failed,
+              "Only the call whose subscription threw fails");
+        auto& active = innerFails ? outer : inner;
+        auto& failed = innerFails ? inner : outer;
+        check(!ui->stopReason() && original.cancelled == 1 && active.live() == 1 && failed.cancelled == 0,
+              "The successful installation stays connected and the UI keeps running");
+        check(std::exchange(repaints, 0) == 1 && Kind::shown(test::requireValue(component.describe())) == Kind::second,
+              "Only the successful installation repaints and supplies the value");
+        active.value = Kind::first;
+        active.changed();
+        check(repaints == 1 && Kind::shown(test::requireValue(component.describe())) == Kind::first,
+              "The installed source still drives updates after the failure");
+        ui.reset();
+        check(original.cancelled == 1 && active.cancelled == 1 && failed.cancelled == 0,
+              "Only successful subscriptions need cancellation, once each");
+    }
+}
+
 // A slider also refuses an initial value it cannot hold. The refusal is the outer call's own, and the source connected
 // meanwhile stays; one that did not connect takes nothing from the outer call.
 void sliderInitialReadConnectingAnotherSource() {
@@ -1427,180 +2211,236 @@ template <class Kind, bool conflict> void replacementWithoutUsableText() {
 
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"confirmation group: every kind in one batch", groupSubmitsEveryKindAsOneBatch},
-        {"checkbox: refused connections", refusesWhatItCannotConnectOrWrite<Checkbox>},
-        {"checkbox: follows its source", fieldWithoutDraftFollowsSource<Checkbox>},
-        {"checkbox: keeps and marks a draft", draftIsKeptAndMarked<Checkbox>},
-        {"checkbox: a new source replaces the draft", replacementStartsFromTheNewSource<Checkbox>},
-        {"checkbox: failed subscribe", failedSubscribeLeavesTheUiRunning<Checkbox>},
-        {"checkbox: immediate write", immediateWriteSucceeds<Checkbox>},
-        {"checkbox: refused immediate write", immediateWriteIsRefused<Checkbox>},
-        {"checkbox: running immediate write", runningImmediateWriteIsNotReentered<Checkbox>},
-        {"checkbox: throwing immediate write", immediateWriteThrows<Checkbox>},
-        {"checkbox: confirmed write", confirmedWriteTakesTheDraft<Checkbox>},
-        {"checkbox: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Checkbox>},
-        {"checkbox: use latest", useLatestDiscardsTheDraft<Checkbox>},
-        {"checkbox: group accepts the draft", groupAcceptsTheDraft<Checkbox>},
-        {"checkbox: group refuses the field", groupRefusesTheField<Checkbox>},
-        {"checkbox: group submit throws", groupSubmitThrows<Checkbox>},
-        {"text: refused connections", refusesWhatItCannotConnectOrWrite<PlainText>},
-        {"text: follows its source", fieldWithoutDraftFollowsSource<PlainText>},
-        {"text: keeps and marks a draft", draftIsKeptAndMarked<PlainText>},
-        {"text: a new source replaces the draft", replacementStartsFromTheNewSource<PlainText>},
-        {"text: failed subscribe", failedSubscribeLeavesTheUiRunning<PlainText>},
-        {"text: immediate write", immediateWriteSucceeds<PlainText>},
-        {"text: refused immediate write", immediateWriteIsRefused<PlainText>},
-        {"text: running immediate write", runningImmediateWriteIsNotReentered<PlainText>},
-        {"text: throwing immediate write", immediateWriteThrows<PlainText>},
-        {"text: confirmed write", confirmedWriteTakesTheDraft<PlainText>},
-        {"text: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<PlainText>},
-        {"text: use latest", useLatestDiscardsTheDraft<PlainText>},
-        {"text: group accepts the draft", groupAcceptsTheDraft<PlainText>},
-        {"text: group refuses the field", groupRefusesTheField<PlainText>},
-        {"text: group submit throws", groupSubmitThrows<PlainText>},
-        {"text: the other kind of connection", textFieldRefusesTheOtherKindOfConnection},
-        {"text: unusable source value", textSourceValueTheFieldCannotHoldIsPassedOver},
-        {"text: composition", textCompositionHoldsOffTheSource},
-        {"text: throwing read", textSourceThrowingOnReadStopsTheUi},
-        {"rich text: refused connections", refusesWhatItCannotConnectOrWrite<RichTextKind>},
-        {"rich text: follows its source", fieldWithoutDraftFollowsSource<RichTextKind>},
-        {"rich text: keeps and marks a draft", draftIsKeptAndMarked<RichTextKind>},
-        {"rich text: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<RichTextKind>},
-        {"rich text: a new source replaces the draft", replacementStartsFromTheNewSource<RichTextKind>},
-        {"rich text: failed subscribe", failedSubscribeLeavesTheUiRunning<RichTextKind>},
-        {"rich text: immediate write", immediateWriteSucceeds<RichTextKind>},
-        {"rich text: refused immediate write", immediateWriteIsRefused<RichTextKind>},
-        {"rich text: running immediate write", runningImmediateWriteIsNotReentered<RichTextKind>},
-        {"rich text: throwing immediate write", immediateWriteThrows<RichTextKind>},
-        {"rich text: confirmed write", confirmedWriteTakesTheDraft<RichTextKind>},
-        {"rich text: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<RichTextKind>},
-        {"rich text: use latest", useLatestDiscardsTheDraft<RichTextKind>},
-        {"rich text: group accepts the draft", groupAcceptsTheDraft<RichTextKind>},
-        {"rich text: group refuses the field", groupRefusesTheField<RichTextKind>},
-        {"rich text: group submit throws", groupSubmitThrows<RichTextKind>},
-        {"rich text: unusable source value", richSourceValueIsNormalizedOrPassedOver},
-        {"rich text: composition", richCompositionHoldsOffTheSource},
-        {"rich text: throwing read", richSourceThrowingOnReadStopsTheUi},
-        {"radio group: refused connections", refusesWhatItCannotConnectOrWrite<RadioGroup>},
-        {"radio group: follows its source", fieldWithoutDraftFollowsSource<RadioGroup>},
-        {"radio group: keeps and marks a draft", draftIsKeptAndMarked<RadioGroup>},
-        {"radio group: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<RadioGroup>},
-        {"radio group: a new source replaces the draft", replacementStartsFromTheNewSource<RadioGroup>},
-        {"radio group: failed subscribe", failedSubscribeLeavesTheUiRunning<RadioGroup>},
-        {"radio group: immediate write", immediateWriteSucceeds<RadioGroup>},
-        {"radio group: refused immediate write", immediateWriteIsRefused<RadioGroup>},
-        {"radio group: running immediate write", runningImmediateWriteIsNotReentered<RadioGroup>},
-        {"radio group: throwing immediate write", immediateWriteThrows<RadioGroup>},
-        {"radio group: confirmed write", confirmedWriteTakesTheDraft<RadioGroup>},
-        {"radio group: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<RadioGroup>},
-        {"radio group: use latest", useLatestDiscardsTheDraft<RadioGroup>},
-        {"radio group: group accepts the draft", groupAcceptsTheDraft<RadioGroup>},
-        {"radio group: group refuses the field", groupRefusesTheField<RadioGroup>},
-        {"radio group: group submit throws", groupSubmitThrows<RadioGroup>},
-        {"slider: refused connections", refusesWhatItCannotConnectOrWrite<Slider>},
-        {"slider: follows its source", fieldWithoutDraftFollowsSource<Slider>},
-        {"slider: keeps and marks a draft", draftIsKeptAndMarked<Slider>},
-        {"slider: a new source replaces the draft", replacementStartsFromTheNewSource<Slider>},
-        {"slider: failed subscribe", failedSubscribeLeavesTheUiRunning<Slider>},
-        {"slider: immediate write", immediateWriteSucceeds<Slider>},
-        {"slider: refused immediate write", immediateWriteIsRefused<Slider>},
-        {"slider: running immediate write", runningImmediateWriteIsNotReentered<Slider>},
-        {"slider: throwing immediate write", immediateWriteThrows<Slider>},
-        {"slider: confirmed write", confirmedWriteTakesTheDraft<Slider>},
-        {"slider: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Slider>},
-        {"slider: use latest", useLatestDiscardsTheDraft<Slider>},
-        {"slider: group accepts the draft", groupAcceptsTheDraft<Slider>},
-        {"slider: group refuses the field", groupRefusesTheField<Slider>},
-        {"slider: group submit throws", groupSubmitThrows<Slider>},
-        {"slider: validates the initial value", sliderValidatesTheInitialValue},
-        {"slider: reads again after subscribing", sliderReadsAgainAfterSubscribing},
-        {"slider: invalid source change", sliderKeepsItsValueOnAnInvalidChange},
-        {"dropdown: refused connections", refusesWhatItCannotConnectOrWrite<Dropdown>},
-        {"dropdown: follows its source", fieldWithoutDraftFollowsSource<Dropdown>},
-        {"dropdown: keeps and marks a draft", draftIsKeptAndMarked<Dropdown>},
-        {"dropdown: draft against a third value", draftIsMarkedWhenTheSourceMovesToAThirdValue<Dropdown>},
-        {"dropdown: a new source replaces the draft", replacementStartsFromTheNewSource<Dropdown>},
-        {"dropdown: failed subscribe", failedSubscribeLeavesTheUiRunning<Dropdown>},
-        {"dropdown: immediate write", immediateWriteSucceeds<Dropdown>},
-        {"dropdown: refused immediate write", immediateWriteIsRefused<Dropdown>},
-        {"dropdown: running immediate write", runningImmediateWriteIsNotReentered<Dropdown>},
-        {"dropdown: throwing immediate write", immediateWriteThrows<Dropdown>},
-        {"dropdown: confirmed write", confirmedWriteTakesTheDraft<Dropdown>},
-        {"dropdown: origin of a lagging draft", draftTheSourceDidNotFollowKeepsItsOrigin<Dropdown>},
-        {"dropdown: use latest", useLatestDiscardsTheDraft<Dropdown>},
-        {"dropdown: group accepts the draft", groupAcceptsTheDraft<Dropdown>},
-        {"dropdown: group refuses the field", groupRefusesTheField<Dropdown>},
-        {"dropdown: group submit throws", groupSubmitThrows<Dropdown>},
-        {"dropdown: no selection for a value it cannot show", dropdownShowsNoSelectionForAValueItCannotShow},
-        {"dropdown: draft over a value it cannot show", dropdownDraftStartsFromTheValueItCannotShow},
-        {"dropdown: use a latest value it cannot show", dropdownUsesALatestValueItCannotShow},
-        {"dropdown: keeps no selection when the source moves on", dropdownKeepsNoSelectionWhenTheSourceMovesOn},
-        {"list: refused connections", refusesWhatItCannotConnectOrWrite<List>},
-        {"list: follows its source", fieldWithoutDraftFollowsSource<List>},
-        {"list: a new source replaces the old one", replacementStartsFromTheNewSource<List>},
-        {"list: failed subscribe", failedSubscribeLeavesTheUiRunning<List>},
-        {"list: immediate write", immediateWriteSucceeds<List>},
-        {"list: refused immediate write", refusedImmediateWriteLeavesTheSourceValue<List>},
-        {"list: running immediate write", listRefusesChangesWhileItsWriteRuns},
-        {"list: throwing immediate write", immediateWriteThrows<List>},
-        {"checkbox: stateful reader", statefulReaderKeepsItsStateBetweenReads<Checkbox>},
-        {"text: stateful reader", statefulReaderKeepsItsStateBetweenReads<PlainText>},
-        {"rich text: stateful reader", statefulReaderKeepsItsStateBetweenReads<RichTextKind>},
-        {"radio group: stateful reader", statefulReaderKeepsItsStateBetweenReads<RadioGroup>},
-        {"slider: stateful reader", statefulReaderKeepsItsStateBetweenReads<Slider>},
-        {"dropdown: stateful reader", statefulReaderKeepsItsStateBetweenReads<Dropdown>},
-        {"list: stateful reader", statefulReaderKeepsItsStateBetweenReads<List>},
-        {"checkbox: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Checkbox>},
-        {"text: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<PlainText>},
-        {"rich text: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<RichTextKind>},
-        {"radio group: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<RadioGroup>},
-        {"slider: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Slider>},
-        {"dropdown: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Dropdown>},
-        {"list: removed by a snapshot reader", notifiedFieldRemovedDuringTheCaptureIsLeftAlone<List>},
-        {"#340 a label read that replaces its source", labelReadReplacingItsSource},
-        {"#340 a progress read that replaces its source", progressReadReplacingItsSource},
-        {"#340 a list read that replaces its source", listReadReplacingItsSource},
-        {"#340 a field read that replaces its source", fieldReadsReplacingTheirSource},
-        {"#340 a mutable read keeps its state", mutableReadKeepsItsState},
-        {"#340 a write that replaces itself", writesReplacingThemselves},
-        {"#344 connecting a label asks for a repaint", connectingAsksForARepaint<ShownLabel>},
-        {"#344 connecting a progress bar asks for a repaint", connectingAsksForARepaint<ShownProgress>},
-        {"#345 label: a source connected while another connects", sourcesConnectedInsideAConnection<ShownLabel>},
-        {"#345 progress: a source connected while another connects", sourcesConnectedInsideAConnection<ShownProgress>},
-        {"#345 checkbox: a source connected while another connects", sourcesConnectedInsideAConnection<Checkbox>},
-        {"#345 text: a source connected while another connects", sourcesConnectedInsideAConnection<PlainText>},
-        {"#345 rich text: a source connected while another connects", sourcesConnectedInsideAConnection<RichTextKind>},
-        {"#345 radio group: a source connected while another connects", sourcesConnectedInsideAConnection<RadioGroup>},
-        {"#345 dropdown: a source connected while another connects", sourcesConnectedInsideAConnection<Dropdown>},
-        {"#345 list: a source connected while another connects", sourcesConnectedInsideAConnection<List>},
-        {"#345 slider: a source connected while another connects", sourcesConnectedInsideAConnection<Slider>},
-        {"#345 slider: an initial read that connects another source", sliderInitialReadConnectingAnotherSource},
-        {"#346 checkbox: notification overwritten while it runs", notificationDroppedWhileItRuns<Checkbox, true>},
-        {"#346 checkbox: notification cleared while it runs", notificationDroppedWhileItRuns<Checkbox, false>},
-        {"#346 text: notification overwritten while it runs", notificationDroppedWhileItRuns<PlainText, true>},
-        {"#346 text: notification cleared while it runs", notificationDroppedWhileItRuns<PlainText, false>},
-        {"#346 rich text: notification overwritten while it runs", notificationDroppedWhileItRuns<RichTextKind, true>},
-        {"#346 rich text: notification cleared while it runs", notificationDroppedWhileItRuns<RichTextKind, false>},
-        {"#346 radio group: notification overwritten while it runs", notificationDroppedWhileItRuns<RadioGroup, true>},
-        {"#346 radio group: notification cleared while it runs", notificationDroppedWhileItRuns<RadioGroup, false>},
-        {"#346 slider: notification overwritten while it runs", notificationDroppedWhileItRuns<Slider, true>},
-        {"#346 slider: notification cleared while it runs", notificationDroppedWhileItRuns<Slider, false>},
-        {"#346 dropdown: notification overwritten while it runs", notificationDroppedWhileItRuns<Dropdown, true>},
-        {"#346 dropdown: notification cleared while it runs", notificationDroppedWhileItRuns<Dropdown, false>},
-        {"#346 list: notification overwritten while it runs", notificationDroppedWhileItRuns<List, true>},
-        {"#346 list: notification cleared while it runs", notificationDroppedWhileItRuns<List, false>},
-        {"#346 label: notification overwritten while it runs", notificationDroppedWhileItRuns<ShownLabel, true>},
-        {"#346 label: notification cleared while it runs", notificationDroppedWhileItRuns<ShownLabel, false>},
-        {"#346 progress: notification overwritten while it runs", notificationDroppedWhileItRuns<ShownProgress, true>},
-        {"#346 progress: notification cleared while it runs", notificationDroppedWhileItRuns<ShownProgress, false>},
-        {"#347 text: connection repaint counts", connectingAsksForARepaint<PlainText>},
-        {"#347 rich text: connection repaint counts", connectingAsksForARepaint<RichTextKind>},
-        {"#347 text: replacing a source clears the conflict mark", replacementWithoutUsableText<PlainText, true>},
-        {"#347 rich text: replacing a source clears the conflict mark", replacementWithoutUsableText<RichTextKind, true>},
-        {"#347 text: replacing a source disables Cut", replacementWithoutUsableText<PlainText, false>},
-        {"#347 rich text: replacing a source disables Cut", replacementWithoutUsableText<RichTextKind, false>},
-    };
-    return test::run("field_connection", cases);
+namespace {
+TEST(field_connection, groupSubmitsEveryKindAsOneBatch) { groupSubmitsEveryKindAsOneBatch(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_Checkbox) { refusesWhatItCannotConnectOrWrite<Checkbox>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_Checkbox) { fieldWithoutDraftFollowsSource<Checkbox>(); }
+TEST(field_connection, draftIsKeptAndMarked_Checkbox) { draftIsKeptAndMarked<Checkbox>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_Checkbox) { replacementStartsFromTheNewSource<Checkbox>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_Checkbox) { failedSubscribeLeavesTheUiRunning<Checkbox>(); }
+TEST(field_connection, immediateWriteSucceeds_Checkbox) { immediateWriteSucceeds<Checkbox>(); }
+TEST(field_connection, immediateWriteIsRefused_Checkbox) { immediateWriteIsRefused<Checkbox>(); }
+TEST(field_connection, runningImmediateWriteIsNotReentered_Checkbox) { runningImmediateWriteIsNotReentered<Checkbox>(); }
+TEST(field_connection, immediateWriteThrows_Checkbox) { immediateWriteThrows<Checkbox>(); }
+TEST(field_connection, confirmedWriteTakesTheDraft_Checkbox) { confirmedWriteTakesTheDraft<Checkbox>(); }
+TEST(field_connection, draftTheSourceDidNotFollowKeepsItsOrigin_Checkbox) { draftTheSourceDidNotFollowKeepsItsOrigin<Checkbox>(); }
+TEST(field_connection, useLatestDiscardsTheDraft_Checkbox) { useLatestDiscardsTheDraft<Checkbox>(); }
+TEST(field_connection, groupAcceptsTheDraft_Checkbox) { groupAcceptsTheDraft<Checkbox>(); }
+TEST(field_connection, groupRefusesTheField_Checkbox) { groupRefusesTheField<Checkbox>(); }
+TEST(field_connection, groupSubmitThrows_Checkbox) { groupSubmitThrows<Checkbox>(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_PlainText) { refusesWhatItCannotConnectOrWrite<PlainText>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_PlainText) { fieldWithoutDraftFollowsSource<PlainText>(); }
+TEST(field_connection, draftIsKeptAndMarked_PlainText) { draftIsKeptAndMarked<PlainText>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_PlainText) { replacementStartsFromTheNewSource<PlainText>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_PlainText) { failedSubscribeLeavesTheUiRunning<PlainText>(); }
+TEST(field_connection, immediateWriteSucceeds_PlainText) { immediateWriteSucceeds<PlainText>(); }
+TEST(field_connection, immediateWriteIsRefused_PlainText) { immediateWriteIsRefused<PlainText>(); }
+TEST(field_connection, runningImmediateWriteIsNotReentered_PlainText) { runningImmediateWriteIsNotReentered<PlainText>(); }
+TEST(field_connection, immediateWriteThrows_PlainText) { immediateWriteThrows<PlainText>(); }
+TEST(field_connection, confirmedWriteTakesTheDraft_PlainText) { confirmedWriteTakesTheDraft<PlainText>(); }
+TEST(field_connection, draftTheSourceDidNotFollowKeepsItsOrigin_PlainText) { draftTheSourceDidNotFollowKeepsItsOrigin<PlainText>(); }
+TEST(field_connection, useLatestDiscardsTheDraft_PlainText) { useLatestDiscardsTheDraft<PlainText>(); }
+TEST(field_connection, groupAcceptsTheDraft_PlainText) { groupAcceptsTheDraft<PlainText>(); }
+TEST(field_connection, groupRefusesTheField_PlainText) { groupRefusesTheField<PlainText>(); }
+TEST(field_connection, groupSubmitThrows_PlainText) { groupSubmitThrows<PlainText>(); }
+TEST(field_connection, textFieldRefusesTheOtherKindOfConnection) { textFieldRefusesTheOtherKindOfConnection(); }
+TEST(field_connection, textSourceValueTheFieldCannotHoldIsPassedOver) { textSourceValueTheFieldCannotHoldIsPassedOver(); }
+TEST(field_connection, textCompositionHoldsOffTheSource) { textCompositionHoldsOffTheSource(); }
+TEST(field_connection, textSourceThrowingOnReadStopsTheUi) { textSourceThrowingOnReadStopsTheUi(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_RichTextKind) { refusesWhatItCannotConnectOrWrite<RichTextKind>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_RichTextKind) { fieldWithoutDraftFollowsSource<RichTextKind>(); }
+TEST(field_connection, draftIsKeptAndMarked_RichTextKind) { draftIsKeptAndMarked<RichTextKind>(); }
+TEST(field_connection, draftIsMarkedWhenTheSourceMovesToAThirdValue_RichTextKind) { draftIsMarkedWhenTheSourceMovesToAThirdValue<RichTextKind>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_RichTextKind) { replacementStartsFromTheNewSource<RichTextKind>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_RichTextKind) { failedSubscribeLeavesTheUiRunning<RichTextKind>(); }
+TEST(field_connection, immediateWriteSucceeds_RichTextKind) { immediateWriteSucceeds<RichTextKind>(); }
+TEST(field_connection, immediateWriteIsRefused_RichTextKind) { immediateWriteIsRefused<RichTextKind>(); }
+TEST(field_connection, runningImmediateWriteIsNotReentered_RichTextKind) { runningImmediateWriteIsNotReentered<RichTextKind>(); }
+TEST(field_connection, immediateWriteThrows_RichTextKind) { immediateWriteThrows<RichTextKind>(); }
+TEST(field_connection, confirmedWriteTakesTheDraft_RichTextKind) { confirmedWriteTakesTheDraft<RichTextKind>(); }
+TEST(field_connection, draftTheSourceDidNotFollowKeepsItsOrigin_RichTextKind) { draftTheSourceDidNotFollowKeepsItsOrigin<RichTextKind>(); }
+TEST(field_connection, useLatestDiscardsTheDraft_RichTextKind) { useLatestDiscardsTheDraft<RichTextKind>(); }
+TEST(field_connection, groupAcceptsTheDraft_RichTextKind) { groupAcceptsTheDraft<RichTextKind>(); }
+TEST(field_connection, groupRefusesTheField_RichTextKind) { groupRefusesTheField<RichTextKind>(); }
+TEST(field_connection, groupSubmitThrows_RichTextKind) { groupSubmitThrows<RichTextKind>(); }
+TEST(field_connection, richSourceValueIsNormalizedOrPassedOver) { richSourceValueIsNormalizedOrPassedOver(); }
+TEST(field_connection, richCompositionHoldsOffTheSource) { richCompositionHoldsOffTheSource(); }
+TEST(field_connection, richSourceThrowingOnReadStopsTheUi) { richSourceThrowingOnReadStopsTheUi(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_RadioGroup) { refusesWhatItCannotConnectOrWrite<RadioGroup>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_RadioGroup) { fieldWithoutDraftFollowsSource<RadioGroup>(); }
+TEST(field_connection, draftIsKeptAndMarked_RadioGroup) { draftIsKeptAndMarked<RadioGroup>(); }
+TEST(field_connection, draftIsMarkedWhenTheSourceMovesToAThirdValue_RadioGroup) { draftIsMarkedWhenTheSourceMovesToAThirdValue<RadioGroup>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_RadioGroup) { replacementStartsFromTheNewSource<RadioGroup>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_RadioGroup) { failedSubscribeLeavesTheUiRunning<RadioGroup>(); }
+TEST(field_connection, immediateWriteSucceeds_RadioGroup) { immediateWriteSucceeds<RadioGroup>(); }
+TEST(field_connection, immediateWriteIsRefused_RadioGroup) { immediateWriteIsRefused<RadioGroup>(); }
+TEST(field_connection, runningImmediateWriteIsNotReentered_RadioGroup) { runningImmediateWriteIsNotReentered<RadioGroup>(); }
+TEST(field_connection, immediateWriteThrows_RadioGroup) { immediateWriteThrows<RadioGroup>(); }
+TEST(field_connection, confirmedWriteTakesTheDraft_RadioGroup) { confirmedWriteTakesTheDraft<RadioGroup>(); }
+TEST(field_connection, draftTheSourceDidNotFollowKeepsItsOrigin_RadioGroup) { draftTheSourceDidNotFollowKeepsItsOrigin<RadioGroup>(); }
+TEST(field_connection, useLatestDiscardsTheDraft_RadioGroup) { useLatestDiscardsTheDraft<RadioGroup>(); }
+TEST(field_connection, groupAcceptsTheDraft_RadioGroup) { groupAcceptsTheDraft<RadioGroup>(); }
+TEST(field_connection, groupRefusesTheField_RadioGroup) { groupRefusesTheField<RadioGroup>(); }
+TEST(field_connection, groupSubmitThrows_RadioGroup) { groupSubmitThrows<RadioGroup>(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_Slider) { refusesWhatItCannotConnectOrWrite<Slider>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_Slider) { fieldWithoutDraftFollowsSource<Slider>(); }
+TEST(field_connection, draftIsKeptAndMarked_Slider) { draftIsKeptAndMarked<Slider>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_Slider) { replacementStartsFromTheNewSource<Slider>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_Slider) { failedSubscribeLeavesTheUiRunning<Slider>(); }
+TEST(field_connection, immediateWriteSucceeds_Slider) { immediateWriteSucceeds<Slider>(); }
+TEST(field_connection, immediateWriteIsRefused_Slider) { immediateWriteIsRefused<Slider>(); }
+TEST(field_connection, runningImmediateWriteIsNotReentered_Slider) { runningImmediateWriteIsNotReentered<Slider>(); }
+TEST(field_connection, immediateWriteThrows_Slider) { immediateWriteThrows<Slider>(); }
+TEST(field_connection, confirmedWriteTakesTheDraft_Slider) { confirmedWriteTakesTheDraft<Slider>(); }
+TEST(field_connection, draftTheSourceDidNotFollowKeepsItsOrigin_Slider) { draftTheSourceDidNotFollowKeepsItsOrigin<Slider>(); }
+TEST(field_connection, useLatestDiscardsTheDraft_Slider) { useLatestDiscardsTheDraft<Slider>(); }
+TEST(field_connection, groupAcceptsTheDraft_Slider) { groupAcceptsTheDraft<Slider>(); }
+TEST(field_connection, groupRefusesTheField_Slider) { groupRefusesTheField<Slider>(); }
+TEST(field_connection, groupSubmitThrows_Slider) { groupSubmitThrows<Slider>(); }
+TEST(field_connection, sliderValidatesTheInitialValue) { sliderValidatesTheInitialValue(); }
+TEST(field_connection, sliderReadsAgainAfterSubscribing) { sliderReadsAgainAfterSubscribing(); }
+TEST(field_connection, sliderKeepsItsValueOnAnInvalidChange) { sliderKeepsItsValueOnAnInvalidChange(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_Dropdown) { refusesWhatItCannotConnectOrWrite<Dropdown>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_Dropdown) { fieldWithoutDraftFollowsSource<Dropdown>(); }
+TEST(field_connection, draftIsKeptAndMarked_Dropdown) { draftIsKeptAndMarked<Dropdown>(); }
+TEST(field_connection, draftIsMarkedWhenTheSourceMovesToAThirdValue_Dropdown) { draftIsMarkedWhenTheSourceMovesToAThirdValue<Dropdown>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_Dropdown) { replacementStartsFromTheNewSource<Dropdown>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_Dropdown) { failedSubscribeLeavesTheUiRunning<Dropdown>(); }
+TEST(field_connection, immediateWriteSucceeds_Dropdown) { immediateWriteSucceeds<Dropdown>(); }
+TEST(field_connection, immediateWriteIsRefused_Dropdown) { immediateWriteIsRefused<Dropdown>(); }
+TEST(field_connection, runningImmediateWriteIsNotReentered_Dropdown) { runningImmediateWriteIsNotReentered<Dropdown>(); }
+TEST(field_connection, immediateWriteThrows_Dropdown) { immediateWriteThrows<Dropdown>(); }
+TEST(field_connection, confirmedWriteTakesTheDraft_Dropdown) { confirmedWriteTakesTheDraft<Dropdown>(); }
+TEST(field_connection, draftTheSourceDidNotFollowKeepsItsOrigin_Dropdown) { draftTheSourceDidNotFollowKeepsItsOrigin<Dropdown>(); }
+TEST(field_connection, useLatestDiscardsTheDraft_Dropdown) { useLatestDiscardsTheDraft<Dropdown>(); }
+TEST(field_connection, groupAcceptsTheDraft_Dropdown) { groupAcceptsTheDraft<Dropdown>(); }
+TEST(field_connection, groupRefusesTheField_Dropdown) { groupRefusesTheField<Dropdown>(); }
+TEST(field_connection, groupSubmitThrows_Dropdown) { groupSubmitThrows<Dropdown>(); }
+TEST(field_connection, dropdownShowsNoSelectionForAValueItCannotShow) { dropdownShowsNoSelectionForAValueItCannotShow(); }
+TEST(field_connection, dropdownDraftStartsFromTheValueItCannotShow) { dropdownDraftStartsFromTheValueItCannotShow(); }
+TEST(field_connection, dropdownUsesALatestValueItCannotShow) { dropdownUsesALatestValueItCannotShow(); }
+TEST(field_connection, dropdownKeepsNoSelectionWhenTheSourceMovesOn) { dropdownKeepsNoSelectionWhenTheSourceMovesOn(); }
+TEST(field_connection, refusesWhatItCannotConnectOrWrite_List) { refusesWhatItCannotConnectOrWrite<List>(); }
+TEST(field_connection, fieldWithoutDraftFollowsSource_List) { fieldWithoutDraftFollowsSource<List>(); }
+TEST(field_connection, replacementStartsFromTheNewSource_List) { replacementStartsFromTheNewSource<List>(); }
+TEST(field_connection, failedSubscribeLeavesTheUiRunning_List) { failedSubscribeLeavesTheUiRunning<List>(); }
+TEST(field_connection, immediateWriteSucceeds_List) { immediateWriteSucceeds<List>(); }
+TEST(field_connection, refusedImmediateWriteLeavesTheSourceValue_List) { refusedImmediateWriteLeavesTheSourceValue<List>(); }
+TEST(field_connection, listRefusesChangesWhileItsWriteRuns) { listRefusesChangesWhileItsWriteRuns(); }
+TEST(field_connection, immediateWriteThrows_List) { immediateWriteThrows<List>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_Checkbox) { statefulReaderKeepsItsStateBetweenReads<Checkbox>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_PlainText) { statefulReaderKeepsItsStateBetweenReads<PlainText>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_RichTextKind) { statefulReaderKeepsItsStateBetweenReads<RichTextKind>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_RadioGroup) { statefulReaderKeepsItsStateBetweenReads<RadioGroup>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_Slider) { statefulReaderKeepsItsStateBetweenReads<Slider>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_Dropdown) { statefulReaderKeepsItsStateBetweenReads<Dropdown>(); }
+TEST(field_connection, statefulReaderKeepsItsStateBetweenReads_List) { statefulReaderKeepsItsStateBetweenReads<List>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_Checkbox) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Checkbox>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_PlainText) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<PlainText>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_RichTextKind) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<RichTextKind>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_RadioGroup) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<RadioGroup>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_Slider) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Slider>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_Dropdown) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<Dropdown>(); }
+TEST(field_connection, notifiedFieldRemovedDuringTheCaptureIsLeftAlone_List) { notifiedFieldRemovedDuringTheCaptureIsLeftAlone<List>(); }
+TEST(field_connection, displayReadKeepsOriginalInstance) { displayReadKeepsOriginalInstance(); }
+TEST(field_connection, labelReadReplacingItsSource) { labelReadReplacingItsSource(); }
+TEST(field_connection, progressReadReplacingItsSource) { progressReadReplacingItsSource(); }
+TEST(field_connection, listReadReplacingItsSource) { listReadReplacingItsSource(); }
+TEST(field_connection, listWriterReplacingItsSource) { listWriterReplacingItsSource(); }
+TEST(field_connection, listTypedWritersReplacingTheirSource) { listTypedWritersReplacingTheirSource(); }
+TEST(field_connection, listSelectionReadFailing) { listSelectionReadFailing(); }
+TEST(field_connection, semanticListSelectionKeepsNestedCandidate) { semanticListSelectionKeepsNestedCandidate(); }
+TEST(field_connection, fieldReadsReplacingTheirSource) { fieldReadsReplacingTheirSource(); }
+TEST(field_connection, mutableReadKeepsItsState) { mutableReadKeepsItsState(); }
+TEST(field_connection, writesReplacingThemselves) { writesReplacingThemselves(); }
+TEST(field_connection, connectingAsksForARepaint_ShownLabel) { connectingAsksForARepaint<ShownLabel>(); }
+TEST(field_connection, connectingAsksForARepaint_ShownProgress) { connectingAsksForARepaint<ShownProgress>(); }
+TEST(field_connection, sourceReadsAndRepaints_ShownLabel) { sourceReadsAndRepaints<ShownLabel>(); }
+TEST(field_connection, labelSwitchesBetweenReaderAndSubscription) { labelSwitchesBetweenReaderAndSubscription(); }
+TEST(field_connection, labelNotificationRequiresCurrentInstallation) { notificationRequiresCurrentInstallation<ShownLabel>(); }
+TEST(field_connection, stoppedLabelConnectionEndsAtTeardown) { stoppedLabelConnectionEndsAtTeardown(); }
+TEST(field_connection, sourceReadsAndRepaints_ShownProgress) { sourceReadsAndRepaints<ShownProgress>(); }
+TEST(field_connection, sourceReadsAndRepaints_Checkbox) { sourceReadsAndRepaints<Checkbox>(); }
+TEST(field_connection, sourceReadsAndRepaints_PlainText) { sourceReadsAndRepaints<PlainText>(); }
+TEST(field_connection, sourceReadsAndRepaints_RichTextKind) { sourceReadsAndRepaints<RichTextKind>(); }
+TEST(field_connection, richSourceEndsAtRemoval) { richSourceEndsAtRemoval(); }
+TEST(field_connection, sourceReadsAndRepaints_RadioGroup) { sourceReadsAndRepaints<RadioGroup>(); }
+TEST(field_connection, sourceReadsAndRepaints_Slider) { sourceReadsAndRepaints<Slider>(); }
+TEST(field_connection, sourceReadsAndRepaints_Dropdown) { sourceReadsAndRepaints<Dropdown>(); }
+TEST(field_connection, sourceReadsAndRepaints_List) { sourceReadsAndRepaints<List>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_ShownLabel) { sourcesConnectedInsideAConnection<ShownLabel>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_ShownProgress) { sourcesConnectedInsideAConnection<ShownProgress>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_Checkbox) { sourcesConnectedInsideAConnection<Checkbox>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_PlainText) { sourcesConnectedInsideAConnection<PlainText>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_RichTextKind) { sourcesConnectedInsideAConnection<RichTextKind>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_RadioGroup) { sourcesConnectedInsideAConnection<RadioGroup>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_Dropdown) { sourcesConnectedInsideAConnection<Dropdown>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_List) { sourcesConnectedInsideAConnection<List>(); }
+TEST(field_connection, sourcesConnectedInsideAConnection_Slider) { sourcesConnectedInsideAConnection<Slider>(); }
+TEST(field_connection, sliderInitialReadConnectingAnotherSource) { sliderInitialReadConnectingAnotherSource(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_ShownLabel) { oneSubscriptionFailsDuringReplacement<ShownLabel>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_ShownProgress) { oneSubscriptionFailsDuringReplacement<ShownProgress>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_Checkbox) { oneSubscriptionFailsDuringReplacement<Checkbox>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_PlainText) { oneSubscriptionFailsDuringReplacement<PlainText>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_RichTextKind) { oneSubscriptionFailsDuringReplacement<RichTextKind>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_RadioGroup) { oneSubscriptionFailsDuringReplacement<RadioGroup>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_Slider) { oneSubscriptionFailsDuringReplacement<Slider>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_Dropdown) { oneSubscriptionFailsDuringReplacement<Dropdown>(); }
+TEST(field_connection, oneSubscriptionFailsDuringReplacement_List) { oneSubscriptionFailsDuringReplacement<List>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_Checkbox_true) { notificationDroppedWhileItRuns<Checkbox, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_Checkbox_false) { notificationDroppedWhileItRuns<Checkbox, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_PlainText_true) { notificationDroppedWhileItRuns<PlainText, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_PlainText_false) { notificationDroppedWhileItRuns<PlainText, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_RichTextKind_true) { notificationDroppedWhileItRuns<RichTextKind, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_RichTextKind_false) { notificationDroppedWhileItRuns<RichTextKind, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_RadioGroup_true) { notificationDroppedWhileItRuns<RadioGroup, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_RadioGroup_false) { notificationDroppedWhileItRuns<RadioGroup, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_Slider_true) { notificationDroppedWhileItRuns<Slider, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_Slider_false) { notificationDroppedWhileItRuns<Slider, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_Dropdown_true) { notificationDroppedWhileItRuns<Dropdown, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_Dropdown_false) { notificationDroppedWhileItRuns<Dropdown, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_List_true) { notificationDroppedWhileItRuns<List, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_List_false) { notificationDroppedWhileItRuns<List, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_ShownLabel_true) { notificationDroppedWhileItRuns<ShownLabel, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_ShownLabel_false) { notificationDroppedWhileItRuns<ShownLabel, false>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_ShownProgress_true) { notificationDroppedWhileItRuns<ShownProgress, true>(); }
+TEST(field_connection, notificationDroppedWhileItRuns_ShownProgress_false) { notificationDroppedWhileItRuns<ShownProgress, false>(); }
+TEST(field_connection, connectingAsksForARepaint_PlainText) { connectingAsksForARepaint<PlainText>(); }
+TEST(field_connection, connectingAsksForARepaint_RichTextKind) { connectingAsksForARepaint<RichTextKind>(); }
+TEST(field_connection, replacementWithoutUsableText_PlainText_true) { replacementWithoutUsableText<PlainText, true>(); }
+TEST(field_connection, replacementWithoutUsableText_RichTextKind_true) { replacementWithoutUsableText<RichTextKind, true>(); }
+TEST(field_connection, replacementWithoutUsableText_PlainText_false) { replacementWithoutUsableText<PlainText, false>(); }
+TEST(field_connection, replacementWithoutUsableText_RichTextKind_false) { replacementWithoutUsableText<RichTextKind, false>(); }
+TEST(field_connection, groupAcceptsSubmittedTextWhileNewerEditsSurvive) { groupAcceptsSubmittedTextWhileNewerEditsSurvive(); }
+TEST(field_connection, notificationRequiresCurrentInstallation_ShownProgress) { notificationRequiresCurrentInstallation<ShownProgress>(); }
+TEST(field_connection, notificationDisplacedDuringSemanticCapture) { notificationDisplacedDuringSemanticCapture(); }
+TEST(field_connection, groupAcceptanceLeavesAReplacedMember_Checkbox) { groupAcceptanceLeavesAReplacedMember<Checkbox>(); }
+TEST(field_connection, groupRejectionLeavesAReplacedMember_Checkbox) { groupRejectionLeavesAReplacedMember<Checkbox>(); }
+TEST(field_connection, groupAcceptanceLeavesAReplacedMember_PlainText) { groupAcceptanceLeavesAReplacedMember<PlainText>(); }
+TEST(field_connection, groupRejectionLeavesAReplacedMember_PlainText) { groupRejectionLeavesAReplacedMember<PlainText>(); }
+TEST(field_connection, groupAcceptanceLeavesAReplacedMember_RichTextKind) { groupAcceptanceLeavesAReplacedMember<RichTextKind>(); }
+TEST(field_connection, groupRejectionLeavesAReplacedMember_RichTextKind) { groupRejectionLeavesAReplacedMember<RichTextKind>(); }
+TEST(field_connection, groupAcceptanceLeavesAReplacedMember_RadioGroup) { groupAcceptanceLeavesAReplacedMember<RadioGroup>(); }
+TEST(field_connection, groupRejectionLeavesAReplacedMember_RadioGroup) { groupRejectionLeavesAReplacedMember<RadioGroup>(); }
+TEST(field_connection, groupAcceptanceLeavesAReplacedMember_Slider) { groupAcceptanceLeavesAReplacedMember<Slider>(); }
+TEST(field_connection, groupRejectionLeavesAReplacedMember_Slider) { groupRejectionLeavesAReplacedMember<Slider>(); }
+TEST(field_connection, groupAcceptanceLeavesAReplacedMember_Dropdown) { groupAcceptanceLeavesAReplacedMember<Dropdown>(); }
+TEST(field_connection, groupRejectionLeavesAReplacedMember_Dropdown) { groupRejectionLeavesAReplacedMember<Dropdown>(); }
+TEST(field_connection, groupAcceptsAMemberWhoseReplacementFailed) { groupAcceptsAMemberWhoseReplacementFailed(); }
+TEST(field_connection, groupAcceptanceKeepsTheErrorOfAReplacedSource) { groupAcceptanceKeepsTheErrorOfAReplacedSource(); }
+TEST(field_connection, groupLeavesAReplacedMemberAsASingleConfirmDoes_RadioGroup) { groupLeavesAReplacedMemberAsASingleConfirmDoes<RadioGroup>(); }
+TEST(field_connection, groupLeavesAReplacedMemberAsASingleConfirmDoes_Dropdown) { groupLeavesAReplacedMemberAsASingleConfirmDoes<Dropdown>(); }
+TEST(field_connection, groupLeavesAReplacedMemberAsASingleConfirmDoes_RichTextKind) { groupLeavesAReplacedMemberAsASingleConfirmDoes<RichTextKind>(); }
+TEST(field_connection, writerCompletesAcrossSourceReplacement) { writerCompletesAcrossSourceReplacement(); }
+TEST(field_connection, writerCompletesAcrossSourceReplacement_PlainText) { textWriterCompletesAcrossSourceReplacement<PlainText>(u"gamma"); }
+TEST(field_connection, writerCompletesAcrossSourceReplacement_RichTextKind) { textWriterCompletesAcrossSourceReplacement<RichTextKind>(RichTextKind::third); }
+TEST(field_connection, cancellationRemovingTheFieldSkipsRefresh) { cancellationRemovingTheFieldSkipsRefresh(); }
+TEST(field_connection, stoppedFieldConnectionEndsAtTeardown) { stoppedFieldConnectionEndsAtTeardown(); }
+TEST(field_connection, fieldNotificationRequiresCurrentInstallation_Checkbox) { fieldNotificationRequiresCurrentInstallation<Checkbox>(); }
+TEST(field_connection, fieldNotificationRequiresCurrentInstallation_PlainText) { fieldNotificationRequiresCurrentInstallation<PlainText>(); }
+TEST(field_connection, fieldNotificationRequiresCurrentInstallation_RichTextKind) { fieldNotificationRequiresCurrentInstallation<RichTextKind>(); }
+TEST(field_connection, fieldNotificationRequiresCurrentInstallation_RadioGroup) { fieldNotificationRequiresCurrentInstallation<RadioGroup>(); }
+TEST(field_connection, fieldNotificationRequiresCurrentInstallation_Slider) { fieldNotificationRequiresCurrentInstallation<Slider>(); }
+TEST(field_connection, fieldNotificationRequiresCurrentInstallation_Dropdown) { fieldNotificationRequiresCurrentInstallation<Dropdown>(); }
+TEST(field_connection, fieldNotificationRequiresCurrentInstallation_List) { fieldNotificationRequiresCurrentInstallation<List>(); }
 }

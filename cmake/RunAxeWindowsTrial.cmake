@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.25)
+set(evidence "$ENV{ISODUO_AXE_EVIDENCE}")
+if(evidence STREQUAL "" OR EXISTS "${evidence}" OR IS_SYMLINK "${evidence}")
+  message(FATAL_ERROR "Axe.Windows requires a fresh evidence directory")
+endif()
+if(NOT DEFINED BUILD)
+  set(location --preset windows-clang-cl-release)
+else()
+  set(location --test-dir "${BUILD}")
+endif()
+execute_process(COMMAND "${CMAKE_CTEST_COMMAND}" ${location}
+  --no-tests=error --output-on-failure -R "^axe_windows_trial$"
+  COMMAND_ERROR_IS_FATAL ANY)
+if(NOT EXISTS "${evidence}/complete.txt" OR IS_DIRECTORY "${evidence}/complete.txt")
+  message(FATAL_ERROR "Axe.Windows trial did not complete")
+endif()

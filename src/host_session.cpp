@@ -27,7 +27,7 @@ void HostSession::arrange(std::string_view reveal) {
     // Taken before the page runs: a reveal it asks for belongs to the next layout.
     const Id pending = std::exchange(reveal_, {});
     auto next = buildFrame(geometry_, scroll_, reveal.empty() ? std::string_view(pending) : reveal);
-    if (ui_.stopReason()) return;
+    if (ui_.stopReason() || !claimed()) return;
     if (next.result) {
         frame_ = std::move(next);
     } else if (next.result.status == Status::invalidValue) {
@@ -49,10 +49,10 @@ Frame HostSession::arrangePage(const ClientGeometry& geometry, ScrollState& scro
 }
 
 Frame HostSession::buildFrame(const ClientGeometry& geometry, ScrollState& scroll, std::string_view reveal) {
-    if (ui_.stopReason()) return {};
+    if (ui_.stopReason() || !claimed()) return {};
     const Id target(reveal); // page code may change the string the caller's view points into
     auto root = hostInput().callPage(page_);
-    if (!root || ui_.stopReason()) return {};
+    if (!root || ui_.stopReason() || !claimed()) return {};
     return isoduo::arrange(*root, ui_, appearance_, measure_, geometry.width, geometry.height, geometry.scale,
                            scroll, target);
 }
@@ -93,7 +93,7 @@ void HostSession::arrangeIfNeeded() {
 void HostSession::clearDrag() {
     textDrag_.reset();
     textScrollDeadline_.reset();
-    sliderDrag_.clear();
+    sliderDrag_.reset();
     thumbDrag_.reset();
     // Cleared first: releasing can report a lost capture back to the session at once.
     if (std::exchange(captured_, false)) window_.releasePointer();
@@ -105,21 +105,26 @@ void HostSession::capture() {
 }
 
 void HostSession::cancelPointer() {
-    auto state = hostInput();
-    clearDrag();
+    const auto revision = ++pointerRevision_;
     leftPressed_ = rightPressed_ = false;
-    state.cancelPointer();
-    state.pointerLeft();
+    if (claimed()) hostInput().cancelPointer();
+    if (revision != pointerRevision_) return;
+    clearDrag();
+    if (revision == pointerRevision_ && claimed() && !ui_.stopReason()) hostInput().pointerLeft();
 }
 
 void HostSession::pointerLeft() {
-    if (!textDrag_ && !thumbDrag_ && sliderDrag_.empty()) hostInput().pointerLeft();
+    if (claimed() && !ui_.stopReason() && !textDrag_ && !thumbDrag_ && !sliderDrag_) hostInput().pointerLeft();
 }
 
 bool HostSession::beginThumbDrag(const Placement* hit, int x, int y, bool touch) {
-    thumbDrag_ = pressThumb(ui_, frame_, hit, x, y);
-    if (!thumbDrag_) return false;
+    const auto revision = pointerRevision_;
+    auto grab = pressThumb(ui_, frame_, hit, x, y);
+    if (!grab) return false;
+    if (revision != pointerRevision_ || !claimed() || ui_.stopReason()) return true;
+    thumbDrag_ = std::move(grab);
     if (!touch) hostInput().hoverCapture({}); // the thumb is not a component: keep what is hovered
+    if (revision != pointerRevision_ || !claimed() || ui_.stopReason()) return true;
     capture();
     invalidate();
     return true;
@@ -136,10 +141,11 @@ void HostSession::wheel(const WheelInput& input) {
 }
 
 void HostSession::dragText(int x, int y, std::uint64_t now) {
+    const auto revision = pointerRevision_;
     textDragPoint_ = {x, y};
     arrangeIfNeeded();
     // The page may have closed the host.
-    if (ui_.stopReason() || !claimed()) return;
+    if (ui_.stopReason() || !claimed() || revision != pointerRevision_) return;
     const auto* field = textDrag_ ? frame_.find(*textDrag_) : nullptr;
     if (!field || hostInput().focused() != field->id) { textScrollDeadline_.reset(); return; }
     const auto& view = field->view;
@@ -147,7 +153,8 @@ void HostSession::dragText(int x, int y, std::uint64_t now) {
     const bool scrollBelow = y >= view.text.y + view.text.h && view.first + view.visible < view.lines.size();
     if (field->multiline && (scrollAbove || scrollBelow)) textScrollDeadline_ = now + 60;
     else textScrollDeadline_.reset();
-    const auto selected = frame_.selectTo(ui_, *textDrag_, x, y);
+    const auto handle = *textDrag_;
+    const auto selected = frame_.selectTo(ui_, handle, x, y);
     if (selected && *selected.get()) invalidate();
 }
 
@@ -165,54 +172,81 @@ void HostSession::stopIme() {
 
 void HostSession::syncIme(bool active, bool externalChange) {
     if (!active) { stopIme(); return; }
+    if (ui_.stopReason() || !claimed()) return;
     auto state = hostInput();
-    const auto& id = state.focused();
+    const Id id = state.focused();
+    const auto revision = state.focusRevision();
+    const auto textSession = state.textSession();
+    const auto target = imeTarget_;
+    const auto session = state.edit(id);
+    const auto current = [&] {
+        return claimed() && !ui_.stopReason() && state.focusRevision() == revision &&
+               state.textSession() == textSession && imeTarget_ == target;
+    };
+    if (!current()) return;
     const auto* field = state.find(id);
-    const auto* session = state.edit(id);
-    if (!claimed()) return;  // reading the edit session runs the application's sources, which may close the host
     const auto* placement = findPlacement(frame_, id);
-    if (!field || !field->enabled || field->readOnly || !session || !placement || state.menuOpen()) {
+    if (!field || !field->enabled || field->readOnly || !session || !placement ||
+        state.retiredComponent(placement->component) || state.menuOpen()) {
         cancelComposition();
-        stopIme();
+        if (current()) stopIme();
         return;
     }
-    if (imeField_ != id || (imeComposing_ && !session->composing)) {
+    ImeState next{target, placement->caretRect(session->visibleCaret()), session->text,
+                  session->selection.anchor, session->selection.caret, field->multiline};
+    if (imeField_ != id || imeFocusRevision_ != revision || (imeComposing_ && !session->composing)) {
         stopIme();
+        if (!current()) return;
         imeField_ = id;
-        ++imeTarget_;
+        imeFocusRevision_ = revision;
+        next.target = ++imeTarget_;
     }
     imeComposing_ = session->composing;
-    window_.updateIme(ImeState{imeTarget_, placement->caretRect(session->visibleCaret()), session->text,
-        session->selection.anchor, session->selection.caret, field->multiline}, externalChange);
+    window_.updateIme(next, externalChange);
 }
 
 bool HostSession::composing() const {
+    if (ui_.stopReason() || !claimed()) return false;
     const auto state = hostInput();
-    const auto* session = state.edit(state.focused());
-    return session && session->composing;
+    const auto revision = state.focusRevision();
+    const auto session = state.edit(state.focused());
+    return claimed() && !ui_.stopReason() && revision == state.focusRevision() && session && session->composing;
 }
 void HostSession::finishComposition() {
-    if (ui_.stopReason() || !composing()) return;
+    if (ui_.stopReason() || !claimed()) return;
     auto state = hostInput();
-    const auto text = state.edit(state.focused())->preedit;
+    const auto revision = state.textSession();
+    const auto session = state.edit(state.focused());
+    if (!claimed() || ui_.stopReason() || revision != state.textSession() || !session || !session->composing) return;
     stopIme(); // first, so the input method cannot commit the same text
-    state.compositionCommit(text);
-    invalidate();
+    if (!claimed() || ui_.stopReason() || revision != state.textSession()) return;
+    state.compositionCommit(session->preedit);
+    if (claimed() && !ui_.stopReason()) invalidate();
 }
 
 bool HostSession::cancelComposition() {
+    if (ui_.stopReason() || !claimed()) return false;
+    auto state = hostInput();
+    const auto revision = state.textSession();
     if (!composing()) return false;
     stopIme();
-    hostInput().compositionCancel();
-    invalidate();
+    if (!claimed() || ui_.stopReason() || revision != state.textSession()) return false;
+    state.compositionCancel();
+    if (claimed() && !ui_.stopReason()) invalidate();
     return true;
 }
 
 void HostSession::editIme(ImeEdit edit) {
+    if (ui_.stopReason() || !claimed()) return;
     auto state = hostInput();
-    if (imeField_.empty() || imeField_ != state.focused() || edit.target != imeTarget_) return;
-    const auto* session = state.edit(imeField_);
-    if (!session || (imeComposing_ && !session->composing)) return;
+    const auto current = [&] {
+        return claimed() && !ui_.stopReason() && edit.target == imeTarget_ &&
+               !imeField_.empty() && imeFocusRevision_ == state.focusRevision();
+    };
+    if (!current()) return;
+    const auto textSession = state.textSession();
+    auto session = state.edit(imeField_);
+    if (!current() || textSession != state.textSession() || !session || (imeComposing_ && !session->composing)) return;
     if (!edit.commit.empty() || edit.deleteBefore || edit.deleteAfter) {
         unsigned before = 0, after = 0;
         if (edit.deleteBefore || edit.deleteAfter) {
@@ -228,76 +262,77 @@ void HostSession::editIme(ImeEdit edit) {
         }
         state.compositionCommit(edit.commit, before, after);
     }
-    if (edit.replacePreedit && state.focused() == imeField_) {
+    if (!current() || textSession != state.textSession()) return;
+    if (edit.replacePreedit) {
         if (edit.preedit.empty()) state.compositionCancel();
         else state.compositionUpdate(std::move(edit.preedit), edit.cursor);
     }
     // A native cancel or commit is already reflected by the input method.
     session = state.edit(imeField_);
+    if (!current()) return;
     imeComposing_ = session && session->composing;
     invalidate();
 }
 
-void HostSession::pointer(const PointerInput& input) {
+void HostSession::pointer(const PointerInput& input, const PointerFilter* filter) {
+    if (!claimed() || ui_.stopReason()) return;
+    if (input.action != PointerAction::move) ++pointerRevision_;
+    const auto revision = pointerRevision_;
     if (input.action == PointerAction::press || input.action == PointerAction::rightPress) finishComposition();
     // The commit writes the field, which is application code: it can close the host.
-    if (!claimed()) return;
+    if (!claimed() || ui_.stopReason() || revision != pointerRevision_) return;
     const Id focusBefore = hostInput().focused();
-    const bool needsNoReveal = routePointer(input);
+    const bool needsNoReveal = routePointer(input, revision, filter);
+    if (revision != pointerRevision_) return;
     afterInput(focusBefore);
     // Revealing the pressed component would move its option before the release and redirect the click.
     if (needsNoReveal) dropReveal();
 }
 
-bool HostSession::routePointer(const PointerInput& input) {
+bool HostSession::routePointer(const PointerInput& input, std::uint64_t revision, const PointerFilter* filter) {
     auto state = hostInput();
+    const auto goesOn = [&] {
+        if (revision != pointerRevision_) return false;
+        if (!claimed() || ui_.stopReason()) {
+            clearDrag();
+            return false;
+        }
+        return true;
+    };
     arrangeIfNeeded();
-    if (ui_.stopReason()) return false;
+    if (!goesOn()) return false;
     if (input.action == PointerAction::rightPress) {
         state.pointerPressed();
         // A press outside the open menu only closes it; its release is swallowed with it.
-        rightPressed_ = !(state.menuOpen() &&
-                          routeMenuPointer(state, frame_, PointerAction::rightPress, input.x, input.y));
+        if (!goesOn()) return false;
+        const bool swallowed = state.menuOpen() && routeMenuPointer(state, frame_, input.action, input.x, input.y);
+        if (goesOn()) rightPressed_ = !swallowed;
         return false;
     }
     if (input.action == PointerAction::rightRelease && !std::exchange(rightPressed_, false)) return false;
     if (input.action == PointerAction::press) {
         leftPressed_ = true;
         state.pointerPressed();
+        if (!goesOn()) return false;
     }
     if (input.action == PointerAction::release && !std::exchange(leftPressed_, false)) return false;
     if (state.menuOpen()) {
+        if (filter) { cancelPointer(); return false; }
         if (input.touch && input.action == PointerAction::move) return false;
-        if (routeMenuPointer(state, frame_, input.action, input.x, input.y)) leftPressed_ = false;
+        if (routeMenuPointer(state, frame_, input.action, input.x, input.y) && goesOn()) leftPressed_ = false;
         return false;
     }
-    // Application code runs at each step of a press: a source read by a semantic capture, a command, a write, a blur. It can
-    // close the host or cancel the press (a modal window opened on blur). This is the one check after each call: the event
-    // goes on only while the host is there and, for a press, the press is held. A closed host lets go of the pointer; a
-    // canceled press disarms what it armed. Nothing is recorded as a drag once the check fails.
-    bool pressNoReveal = false;  // what the press that ends here answers: read before the frame can change
-    const auto goesOn = [&] {
-        if (!claimed()) {
-            clearDrag();
-            pressNoReveal = false;
-            return false;
-        }
-        if (input.action == PointerAction::press && !leftPressed_) {
-            state.cancelPointer();
-            return false;
-        }
-        return true;
-    };
     // Hovering reads application sources, which can arrange a new frame: the hit test comes after it.
     if (input.action == PointerAction::move || input.action == PointerAction::press)
         state.pointerOver(frame_, input.x, input.y, input.touch);
-    if (!goesOn()) return pressNoReveal;
+    if (!goesOn()) return false;
     const Placement* hit = nullptr;
     std::optional<std::size_t> option;
     Id id;
     bool selectsText = false;
     const auto hitTest = [&] {
         hit = hitPlacement(frame_, input.x, input.y);
+        if (hit && state.retiredComponent(hit->component)) hit = nullptr;
         option = hit ? frame_.optionAt(*hit, input.x, input.y) : std::nullopt;
         id = hit ? hit->id : Id{};
         selectsText = hit && componentType(hit->kind).selectsText();
@@ -305,6 +340,7 @@ bool HostSession::routePointer(const PointerInput& input) {
     hitTest();
     if (input.action == PointerAction::rightRelease) {
         if (const auto target = pointerMenuTarget(state, frame_, input.x, input.y)) {
+            if (!goesOn()) return false;
             const bool needsNoReveal = pressNeedsNoReveal(target->kind, target->option); // read before the frame can change
             openPointerMenu(state, frame_, *target, input.x, input.y);
             return needsNoReveal;
@@ -313,55 +349,65 @@ bool HostSession::routePointer(const PointerInput& input) {
         if (input.leftUp) return false;
         if (textDrag_) dragText(input.x, input.y, input.now);
         // A copy: writing the value runs application code, which can end the drag.
-        else if (!sliderDrag_.empty()) state.sliderPointer(Id(sliderDrag_), input.x);
-        else if (thumbDrag_ && dragThumb(ui_, frame_, *thumbDrag_, input.x, input.y)) invalidate();
+        else if (sliderDrag_) {
+            if (!state.retiredComponent(sliderDrag_->component)) state.sliderPointer(Id(sliderDrag_->id), input.x);
+        } else if (thumbDrag_) {
+            const auto grab = *thumbDrag_;
+            if (dragThumb(ui_, frame_, grab, input.x, input.y) && goesOn()) invalidate();
+        }
     } else if (input.action == PointerAction::press) {
         if (!hit || !hit->dropdownPanel) {
             // Closing captures the semantic tree for its subscribers. The frame it leaves is the one to hit.
             state.closePopup();
-            if (!goesOn()) return pressNoReveal;
+            if (!goesOn()) return false;
             hitTest();
         }
-        if (beginThumbDrag(hit, input.x, input.y, input.touch) || !hit) return false;
+        if (filter && !(*filter)(hit, option)) { cancelPointer(); return false; }
+        if (beginThumbDrag(hit, input.x, input.y, input.touch) || !goesOn() || !hit) return false;
         const auto& type = componentType(hit->kind);
-        pressNoReveal = pressNeedsNoReveal(hit->kind, option);
-        if (!type.acceptsPointer() || !state.pointerDown(id, option)) return false;
-        if (!goesOn()) return pressNoReveal;
-        capture();
+        const auto component = hit->component;
+        const bool pressNoReveal = pressNeedsNoReveal(hit->kind, option);
+        if (!type.acceptsPointer()) return false;
+        const auto pressed = state.pointerDown(id, option);
+        if (!goesOn() || !pressed || state.retiredComponent(component)) return false;
         // The press may have arranged the frame again, which replaces what hit points into.
+        capture();
+        if (!goesOn()) return false;
         const auto* placed = findPlacement(frame_, id);
-        if (!placed) return pressNoReveal;
+        if (!placed || placed->component != component || state.retiredComponent(component)) return pressNoReveal;
         if (selectsText) {
-            auto handle = state.layoutHandle(id);
-            if (!goesOn()) return pressNoReveal;
-            const auto* field = std::get_if<TextFieldHandle>(&handle);
+            const auto* field = std::get_if<TextFieldHandle>(&component);
             const auto caret = placementTextHit(frame_, id, input.x, input.y);
             const auto cell = placementTextCell(frame_, id, input.x, input.y);
-            if (field && state.textPointerDown(id, caret, cell, input.x, input.y, input.shift)) {
-                if (!goesOn()) return pressNoReveal;
+            const auto selected = field && state.textPointerDown(id, caret, cell, input.x, input.y, input.shift);
+            if (!goesOn()) return false;
+            if (selected && !state.retiredComponent(component)) {
                 textDrag_ = *field;
                 if (!input.touch) state.hoverCapture(id);
             }
-        } else if (state.beginValueDrag(*placed, input.x, geometry_.scale)) {
-            if (!goesOn()) return pressNoReveal;
-            sliderDrag_ = id;
+        } else {
+            const bool started = state.beginValueDrag(*placed, input.x, geometry_.scale);
+            if (!goesOn()) return false;
+            if (started && !state.retiredComponent(component)) sliderDrag_ = SliderGrab{id, component};
         }
         return pressNoReveal;
     } else if (input.action == PointerAction::release) {
+        if (filter && !(*filter)(hit, option)) { cancelPointer(); return false; }
         // A slider's release belongs to the slider that started the drag, wherever the pointer or focus is.
-        if (const Id held = sliderDrag_; !held.empty()) {
-            state.sliderPointer(held, input.x);
-            if (claimed()) state.pointerUp(held);
+        if (const auto held = sliderDrag_) {
+            if (!state.retiredComponent(held->component)) {
+                state.sliderPointer(held->id, input.x);
+                if (goesOn() && !state.retiredComponent(held->component)) state.pointerUp(held->id);
+            }
         } else if (!textDrag_ && !thumbDrag_ && !id.empty()) {
             state.pointerUp(id, option);
         }
         // An action that closed the host still lets go of the pointer.
-        if (!claimed()) {
-            clearDrag();
-            return false;
-        }
+        if (!goesOn()) return false;
         state.cancelPointer();
+        if (!goesOn()) return false;
         clearDrag();
+        if (!goesOn()) return false;
         state.hoverRelease();
         state.pointerOver(frame_, input.x, input.y, input.touch); // the pointer may have left the dragged component
     }
@@ -376,24 +422,28 @@ void HostSession::startClocks() {
 }
 
 std::optional<HostSession::Clock::time_point> HostSession::nextDeadline(bool hidden, Clock::time_point now) {
+    if (ui_.stopReason() || !claimed()) return std::nullopt;
     std::optional<Clock::time_point> next;
     const auto earlier = [&next](Clock::time_point due) { if (!next || due < *next) next = due; };
     const Clock::time_point current{wholeMilliseconds(now)};
     // An overdue frame is due at the current time.
     if (!hidden && !window_.pacesFrames() && wantsFrame()) earlier(std::max(nextFrameAt_, current));
+    const auto state = hostInput();
     // The time of the next look is kept, so asking again does not postpone it.
-    if (window_.covered() && hostInput().hasFrameRequests()) {
+    if (window_.covered() && !state.rendererFailed() &&
+        (preparation_.redrawPending || state.hasFrameRequests())) {
         if (!nextLookAt_) nextLookAt_ = current + coveredInterval;
         earlier(*nextLookAt_);
     } else {
         nextLookAt_.reset();
     }
-    if (const auto tooltip = hostInput().tooltipDeadline())
+    if (const auto tooltip = state.tooltipDeadline())
         earlier(Clock::time_point(std::chrono::milliseconds(*tooltip)));
     return next;
 }
 
 void HostSession::runDueTimers(Clock::time_point reached) {
+    if (ui_.stopReason() || !claimed()) return;
     // The host looks at the window when this time arrives; the next look gets a new time.
     if (nextLookAt_ && *nextLookAt_ <= reached) nextLookAt_.reset();
     // Tooltips compare their delays with their own reading of the clock, so one that is early stays hidden.
@@ -403,33 +453,29 @@ void HostSession::runDueTimers(Clock::time_point reached) {
 }
 
 bool HostSession::wantsFrame() const {
+    if (ui_.stopReason() || !claimed()) return false;
     const auto state = hostInput();
-    return transitionPending_ || state.animationRunning() || state.framesReady();
+    return preparation_.transitionPending || state.animationRunning() || state.framesReady();
 }
 
 bool HostSession::animationDue(Clock::time_point reached) const {
     return wantsFrame() && (window_.pacesFrames() || reached >= nextFrameAt_);
 }
 
-bool HostSession::transitionFramePending() const { return transitionPending_ || hostInput().animationRunning(); }
-
-bool HostSession::beginAnimationFrame() {
-    const bool running = hostInput().animationRunning();
-    const bool transition = transitionPending_ || running;
-    transitionPending_ = running;
-    nextFrameAt_ = Clock::time_point(wholeMilliseconds(window_.now())) + frameInterval;
-    if (transition) invalidateLayout();
-    return transition;
+void HostSession::paceFrame(Clock::time_point now) {
+    nextFrameAt_ = Clock::time_point(wholeMilliseconds(now)) + frameInterval;
 }
 
 void HostSession::stopAnimations() {
-    transitionPending_ = false;
+    preparation_.transitionPending = false;
     nextFrameAt_ = {};
     nextLookAt_.reset();
     hostInput().finishAnimations();
 }
 
 void HostSession::rendererFailed() {
+    preparation_.discardDeferredFrame();
+    preparation_.interruptedByPause = preparation_.active;
     cancelComposition(); // an input method that is not composing is left alone
     stopAnimations();
     stopDragScroll();

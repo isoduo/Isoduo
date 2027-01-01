@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include <algorithm>
 #include "isoduo/core.hpp"
 #include "isoduo/semantics.hpp"
@@ -372,10 +373,15 @@ void snapshotReadBudget() {
     std::vector<SemanticEvent> events;
     auto subscription = test::requireValue(ui.semantics().subscribe([&](const auto& event) { events.push_back(event); }));
     reads = 0;
+    check(bool(ui.semantics().get({"list"})), "describe the list node");
+    const int ownerReads = reads;
+    reads = 0;
+    const auto children = ui.semantics().children({"list"});
+    check(children && children.get()->size() == 64, "enumerate every list option");
+    check(reads == ownerReads, "children describe the option owner once");
+    reads = 0;
     check(bool(button.focus()), "focus with an observed large option collection");
-    // Capturing a semantic event must not re-read the whole collection for every option.
-    // This generous constant budget permits several complete before/after reads, independently of item count.
-    check(reads <= 32, "semantic capture reads a collection a bounded number of times");
+    check(reads == 2 * ownerReads, "Before and after captures each describe the option owner once");
     ui.semantics().dispatchEvents();
     check(std::any_of(events.begin(), events.end(), [](const auto& event) {
         return event.kind == SemanticEventKind::focusChanged && event.ref == NodeRef{"button"};
@@ -398,12 +404,20 @@ void contextMenuOpen() {
     }
 }
 }
-int main() {
-    const test::Case cases[] = {{"normal", normal}, {"disabled", disabled}, {"option_disabled", optionDisabled},
-                              {"hidden", hidden}, {"blocked_by_modal", blockedByModal}, {"errors", errors},
-                              {"page_errors", pageErrors}, {"dropdown_open", dropdownOpen}, {"focus_events", focusEvents},
-                              {"programmatic_focus", programmaticFocus}, {"focus_states", focusStates},
-                              {"focus_admission_and_reveal", focusAdmissionAndReveal}, {"page_focus_after_blur", pageFocusRechecksAfterBlur},
-                              {"snapshot_read_budget", snapshotReadBudget}, {"context_menu_open", contextMenuOpen}};
-    return test::run("option_nodes", cases);
+namespace {
+TEST(option_nodes, normal) { normal(); }
+TEST(option_nodes, disabled) { disabled(); }
+TEST(option_nodes, optionDisabled) { optionDisabled(); }
+TEST(option_nodes, hidden) { hidden(); }
+TEST(option_nodes, blockedByModal) { blockedByModal(); }
+TEST(option_nodes, errors) { errors(); }
+TEST(option_nodes, pageErrors) { pageErrors(); }
+TEST(option_nodes, dropdownOpen) { dropdownOpen(); }
+TEST(option_nodes, focusEvents) { focusEvents(); }
+TEST(option_nodes, programmaticFocus) { programmaticFocus(); }
+TEST(option_nodes, focusStates) { focusStates(); }
+TEST(option_nodes, focusAdmissionAndReveal) { focusAdmissionAndReveal(); }
+TEST(option_nodes, pageFocusRechecksAfterBlur) { pageFocusRechecksAfterBlur(); }
+TEST(option_nodes, snapshotReadBudget) { snapshotReadBudget(); }
+TEST(option_nodes, contextMenuOpen) { contextMenuOpen(); }
 }

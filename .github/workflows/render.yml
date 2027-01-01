@@ -81,7 +81,7 @@ jobs:
   render:
     name: Windows native and rendering / Release
     env:
-      NATIVE_TESTS: '^(host_|desktop_|demo_settings_smoke$|uia_)'
+      NATIVE_TESTS: '^(host_|desktop_|demo_settings_smoke$|uia_|tooltip_lookup$|option_focus_report$)'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -102,16 +102,35 @@ jobs:
       - name: Install pinned Vulkan test tools
         run: cmake -P cmake/InstallVulkanTools.cmake
       - name: Configure Release
-        run: cmake --preset windows-clang-cl-release -C "${{ runner.temp }}/isoduo-vulkan-tools/tools.cmake" -DISODUO_REQUIRE_VULKAN_TESTS=ON
+        run: cmake --preset windows-clang-cl-release -C "${{ runner.temp }}/isoduo-vulkan-tools/tools.cmake" -DISODUO_REQUIRE_VULKAN_TESTS=ON -DISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT=ON
       - name: Build Release
         id: build
         run: cmake --build --preset windows-clang-cl-release
+      - name: Trial the Windows diagnostic output (DG03)
+        id: diagnostic_trial
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        run: >-
+          ctest --preset windows-clang-cl-release -C Release --timeout 900 --no-tests=error -V -R '^windows_diagnostic_'
+          --output-junit windows-diagnostic-trial.xml
+      - name: Keep the diagnostic output trial result
+        if: ${{ !cancelled() && steps.diagnostic_trial.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-diagnostic-trial-windows-clang-cl-release-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/Release/windows-diagnostic-trial.xml
+          if-no-files-found: error
       - name: Check startup failure without Mesa
         run: cmake -E env -- build/Release/isoduo_renderer_failure_tests.exe --gdi-version
       - name: Test Vulkan startup before registering lavapipe
         id: startup
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: ctest --preset windows-clang-cl-release --no-tests=error -R '^vulkan_no_driver$'
+        run: >-
+          cmake "-DBUILD_DIR=build/Release" "-DPRESET=windows-clang-cl-release" -DGROUP=startup
+          "-DREPORT_DIR=${{ runner.temp }}/desktop-reports/startup"
+          "-DTESTS=^vulkan_no_driver$"
+          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
       - name: Download, verify and install application-local Mesa DLLs
         id: mesa
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -130,22 +149,67 @@ jobs:
       - name: Run Windows native and UI Automation tests
         id: native
         if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
-        run: ctest --preset windows-clang-cl-release --timeout 900 -R "$env:NATIVE_TESTS"
+        run: >-
+          cmake "-DBUILD_DIR=build/Release" "-DPRESET=windows-clang-cl-release" -DGROUP=native
+          "-DREPORT_DIR=${{ runner.temp }}/desktop-reports/native"
+          -DTIMEOUT=900 "-DTESTS=$env:NATIVE_TESTS"
+          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
       - name: Run rendering and remaining desktop tests
         id: rendering
         if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
         run: >-
-          ctest --preset windows-clang-cl-release --timeout 900
-          -LE '^(package-consumer|static-analysis)$' -E "$env:NATIVE_TESTS|^vulkan_no_driver$"
+          cmake "-DBUILD_DIR=build/Release" "-DPRESET=windows-clang-cl-release" -DGROUP=rendering
+          "-DREPORT_DIR=${{ runner.temp }}/desktop-reports/rendering"
+          -DTIMEOUT=900 "-DEXCLUDE_LABEL=^(package-consumer|static-analysis)$"
+          "-DEXCLUDE=$env:NATIVE_TESTS|^vulkan_no_driver$|^windows_diagnostic_"
+          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
       - name: Check desktop package and consumers
         id: package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: ctest --preset windows-clang-cl-release --timeout 900 -L '^package-consumer$'
+        run: >-
+          cmake "-DBUILD_DIR=build/Release" "-DPRESET=windows-clang-cl-release" -DGROUP=package
+          "-DREPORT_DIR=${{ runner.temp }}/desktop-reports/package"
+          -DTIMEOUT=900 "-DLABEL=^package-consumer$" "-DNESTED_DIR=package-contract/nested-results"
+          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
       # VK02 owns Release naming on this preset.
       - name: Run remaining desktop static analysis
         id: static
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ctest --preset windows-clang-cl-release --timeout 900 -L '^static-analysis$' -E '^identifier_naming'
+      - name: Capture PR04 V01 gallery (trial)
+        id: gallery
+        if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
+        continue-on-error: true
+        run: >-
+          cmake -DBUILD=build/Release "-DREVISION=${{ github.sha }}"
+          "-DOUTPUT=build/Release/pr04-${{ github.run_attempt }}" -P tests/pr04/capture.cmake
+      - name: Verify PR04 gallery using workflow-relative paths
+        id: gallery_verify
+        if: ${{ !cancelled() && steps.gallery.outcome == 'success' }}
+        continue-on-error: true
+        run: >-
+          cmake -DBUILD=build/Release "-DREVISION=${{ github.sha }}"
+          "-DOUTPUT=build/Release/pr04-${{ github.run_attempt }}" -DVERIFY_ONLY=ON -P tests/pr04/capture.cmake
+      - name: Save PR04 gallery for owner review
+        if: ${{ !cancelled() && steps.gallery_verify.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr04-windows-clang-cl-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/Release/pr04-${{ github.run_attempt }}/
+          if-no-files-found: error
+      - name: Check PR03 on the disposable runner profile (trial)
+        id: pr03
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.environment == 'github-hosted' }}
+        continue-on-error: true
+        run: cmake -DBUILD=build/Release "-DREVISION=${{ github.sha }}" -P tests/pr03/trial.cmake
+      - name: Keep desktop case results
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-reports-windows-clang-cl-release-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop-reports/
+          if-no-files-found: warn
       - name: Upload render evidence and CTest logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -166,6 +230,9 @@ jobs:
             windows-clang-cl-release ${{ steps.rendering.outcome }} renderer_failure vulkan render_compare demo_render_compare render_compare_vulkan vulkan_shaders_regenerate vulkan_shaders_validate
             windows-clang-cl-release ${{ steps.package.outcome }} package_install about_package_no_json consumer_example package_cross_compiler package_contract
             windows-clang-cl-release ${{ steps.static.outcome }} exception_checks
+            windows-clang-cl-release ${{ steps.gallery.outcome != 'success' && steps.gallery.outcome || steps.gallery_verify.outcome }} pr04_gallery_trial
+            windows-clang-cl-release ${{ steps.pr03.outcome }} pr03_font_trial
+            windows-clang-cl-release ${{ steps.diagnostic_trial.outcome }} windows_diagnostic_trial
 
   validation:
     name: Rendering and Vulkan validation / Windows Debug
@@ -191,7 +258,7 @@ jobs:
       - name: Register Khronos validation layer
         run: cmake -DKIND=ExplicitLayers "-DMANIFEST=${{ runner.temp }}/isoduo-vulkan-tools/sdk/Bin/VkLayer_khronos_validation.json" -P cmake/RegisterVulkanManifest.cmake
       - name: Configure Debug validation
-        run: cmake --preset windows-clang-cl-debug -C "${{ runner.temp }}/isoduo-vulkan-tools/tools.cmake" -DISODUO_REQUIRE_VULKAN_TESTS=ON -DISODUO_TEST_VULKAN_VALIDATION=ON
+        run: cmake --preset windows-clang-cl-debug -C "${{ runner.temp }}/isoduo-vulkan-tools/tools.cmake" -DISODUO_REQUIRE_VULKAN_TESTS=ON -DISODUO_TEST_VULKAN_VALIDATION=ON -DISODUO_TEST_WINDOWS_DIAGNOSTIC_OUTPUT=ON
       - name: Build Debug render tests
         id: build
         run: >-
@@ -201,13 +268,37 @@ jobs:
           isoduo_renderer_failure_tests isoduo_renderer_internal_error_tests
           isoduo_desktop_stop_tests isoduo_desktop_timers_tests isoduo_diagnostic_queue_tests
           isoduo_diagnostics_tests isoduo_settings_demo_revision
+      - name: Build the diagnostic output trial
+        id: diagnostic_build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        run: cmake --build --preset windows-clang-cl-debug --target isoduo_windows_diagnostic_output
+      - name: Trial the Windows diagnostic output (DG03)
+        id: diagnostic_trial
+        if: ${{ !cancelled() && steps.diagnostic_build.outcome == 'success' }}
+        continue-on-error: true
+        run: >-
+          ctest --preset windows-clang-cl-debug -C Debug --timeout 900 --no-tests=error -V -R '^windows_diagnostic_'
+          --output-junit windows-diagnostic-trial.xml
+      - name: Keep the diagnostic output trial result
+        if: ${{ !cancelled() && steps.diagnostic_trial.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-diagnostic-trial-windows-clang-cl-debug-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/Debug/windows-diagnostic-trial.xml
+          if-no-files-found: error
       - name: Check identifier names
         id: naming
         run: ctest --preset windows-clang-cl-debug -R '^identifier_naming'
       - name: Test Vulkan startup before registering lavapipe
         id: startup
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: ctest --preset windows-clang-cl-debug --no-tests=error -R '^vulkan_no_driver$'
+        run: >-
+          cmake "-DBUILD_DIR=build/Debug" "-DPRESET=windows-clang-cl-debug" -DGROUP=startup
+          "-DREPORT_DIR=${{ runner.temp }}/desktop-reports/startup"
+          "-DTESTS=^vulkan_no_driver$"
+          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
       - name: Install Mesa drivers
         id: mesa
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -219,11 +310,26 @@ jobs:
       - name: Test Debug diagnostics
         id: diagnostics
         if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
-        run: ctest --preset windows-clang-cl-debug --timeout 900 -R '^(renderer_failure|renderer_fault_sweep_opengl|diagnostic_queue|diagnostics)$'
+        run: >-
+          cmake "-DBUILD_DIR=build/Debug" "-DPRESET=windows-clang-cl-debug" -DGROUP=diagnostics
+          "-DREPORT_DIR=${{ runner.temp }}/desktop-reports/diagnostics"
+          -DTIMEOUT=900 "-DTESTS=^(renderer_failure|renderer_fault_sweep_opengl)$|^(diagnostics|diagnostic_queue)[.]"
+          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
       - name: Test Vulkan with Khronos validation
         id: validation
         if: ${{ !cancelled() && steps.drivers.outcome == 'success' }}
-        run: ctest --preset windows-clang-cl-debug --timeout 900 --no-tests=error -L vulkan -E '^vulkan_no_driver$'
+        run: >-
+          cmake "-DBUILD_DIR=build/Debug" "-DPRESET=windows-clang-cl-debug" -DGROUP=validation
+          "-DREPORT_DIR=${{ runner.temp }}/desktop-reports/validation"
+          -DTIMEOUT=900 -DLABEL=vulkan "-DEXCLUDE=^vulkan_no_driver$"
+          -DRETRY=OFF -DALLOW_SKIP=ON -P cmake/ci/RunCTestReport.cmake
+      - name: Keep desktop case results
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-reports-windows-clang-cl-debug-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop-reports/
+          if-no-files-found: warn
       - name: Upload render evidence and CTest logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -243,3 +349,4 @@ jobs:
             windows-clang-cl-debug ${{ steps.startup.outcome }} vulkan_no_driver
             windows-clang-cl-debug ${{ steps.diagnostics.outcome }} renderer_failure
             windows-clang-cl-debug ${{ steps.validation.outcome }} vulkan
+            windows-clang-cl-debug ${{ steps.diagnostic_build.outcome != 'success' && steps.diagnostic_build.outcome || steps.diagnostic_trial.outcome }} windows_diagnostic_trial

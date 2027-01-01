@@ -16,21 +16,31 @@ template <> struct TypeModule<NavigationListHandle> {
     // its own operation scope, so none is opened here.
     static Result selectByKey(ComponentWrite& c, KeyPress key) {
         if (auto r = c.available(); !r) return r;
-        const auto& t = PageModule::pagesOf(c);
-        int index = static_cast<int>(t.candidate), last = static_cast<int>(t.pages.size()) - 1;
-        if (key.key == Key::home) index = -1;
-        else if (key.key == Key::end) index = last + 1;
-        else if (key.key != Key::up && key.key != Key::down) return {};
-        const int direction = key.key == Key::up || key.key == Key::end ? -1 : 1;
-        for (index += direction; index >= 0 && index <= last; index += direction)
-            if (t.pages[static_cast<std::size_t>(index)].enabled)
-                return PageModule::activateByInput(c, t.pages[static_cast<std::size_t>(index)].value);
-        return {};
+        std::optional<OptionValue> chosen;
+        if (auto r = c.inspectInstance("NavigationList::selectByKey", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto& t = PageModule::pagesOf(instance);
+            int index = static_cast<int>(t.candidate), last = static_cast<int>(t.pages.size()) - 1;
+            if (key.key == Key::home) index = -1;
+            else if (key.key == Key::end) index = last + 1;
+            else if (key.key != Key::up && key.key != Key::down) return {};
+            const int direction = key.key == Key::up || key.key == Key::end ? -1 : 1;
+            for (index += direction; index >= 0 && index <= last; index += direction) {
+                const auto& page = t.pages[static_cast<std::size_t>(index)];
+                if (page.enabled) { chosen = page.value; break; }
+            }
+            return {};
+        }); !r) return r;
+        return chosen ? PageModule::activateByInput(c, std::move(*chosen)) : Result{};
     }
     static bool refusesPress(const ComponentRead& c, std::optional<std::size_t> option) {
         if (!option) return false;
-        const auto& pages = PageModule::pagesOf(c).pages;
-        return *option >= pages.size() || !pages[*option].enabled;
+        bool refuses = true;
+        c.inspectInstance("NavigationList::refusesPress", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            const auto& pages = PageModule::pagesOf(instance).pages;
+            refuses = *option >= pages.size() || !pages[*option].enabled;
+            return {};
+        });
+        return refuses;
     }
     // ---- Creation.
     // The index of the initial page, or why the pages are refused.
@@ -91,7 +101,7 @@ public:
     }
     void arrange(ComponentLayout& c) const override {
         const auto read = c.read();
-        auto semantic = *read.describe();
+        auto semantic = c.describe();
         int line = c.measure.lineHeight(c.placement.textSize);
         bool material = read.appearanceCalls(c.appearance).name() == "Material-inspired";
         int padding = material ? 32 : 16;

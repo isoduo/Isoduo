@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "isoduo/desktop.hpp"
 #include "check.hpp"
 #include <windows.h>
@@ -64,7 +65,12 @@ void usageDiagnostics() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {{"desktop run checks", runChecks}, {"host receives usage diagnostics", usageDiagnostics}};
-    return test::run("desktop run", cases);
+// Legacy case: desktop run checks
+TEST(DesktopRun, runChecks) {
+    runChecks();
+}
+
+// Legacy case: host receives usage diagnostics
+TEST(DesktopRun, usageDiagnostics) {
+    usageDiagnostics();
 }

@@ -4,8 +4,6 @@
 #include "font_files.hpp"
 #ifdef _WIN32
 #include <windows.h>
-#else
-#include <cstdio>
 #endif
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -36,18 +34,6 @@ bool firstUnreadableFile(const std::filesystem::path& path) {
 #endif
     std::lock_guard lock(mutex);
     return reported.insert(std::move(key)).second;
-}
-void diagnostic(std::string_view code) {
-#ifndef NDEBUG
-#ifdef _WIN32
-    std::wstring message(code.begin(),code.end());
-    OutputDebugStringW(message.c_str()); OutputDebugStringW(L"\n");
-#else
-    std::fprintf(stderr, "%.*s\n", static_cast<int>(code.size()), code.data());
-#endif
-#else
-    (void)code;
-#endif
 }
 struct Box { double left, top, right, bottom; };
 // How much a synthetic bold look thickens an outline, in pixels: a bold face is wider, so a synthesized one grows
@@ -224,17 +210,12 @@ struct Text::Impl {
         return loaded && (!glyph.faceId || families[glyph.font].faces[glyph.slot].id == glyph.faceId) ? loaded : nullptr;
     }
 };
-Text::Text():Text(systemFontFile,diagnostic) {
-    impl_->styledLookup=systemStyledFontFile;
-#ifndef _WIN32
-    setFontResolution(FontCatalogAccess::resolve({}), systemEmojiFamily());
-#endif
-}
 Text::Text(std::function<FontFile(std::u16string_view)> lookup,std::function<void(std::string_view)> report)
     :Text(std::move(lookup),std::function<void(const RenderDiagnostic&)>([report=std::move(report)](const auto& event) { report(event.code); })){}
 Text::Text(std::function<FontFile(std::u16string_view)> lookup,std::function<void(const RenderDiagnostic&)> report)
     :impl_(std::make_unique<Impl>(std::move(lookup),std::move(report))){}
 Text::~Text()=default;
+bool Text::hasFont() { return impl_->font(0) != nullptr; }
 void Text::testBitmapMode(int mode) { if (impl_->bitmapMode!=mode) { impl_->bitmapMode=mode; impl_->atlas.clear(); } }
 void Text::setPrimaryFamily(std::u16string family, bool newGeneration) {
     auto& e = *impl_;

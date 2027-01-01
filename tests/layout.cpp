@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 #include "test_component.hpp"
 #include "test_probe.hpp"
@@ -41,6 +42,66 @@ void appearanceControlsComponentWordsAndGeometry() {
     auto* placed = frame.find(radio);
     check(placed && placed->lines.size() == 2 && placed->lines[1].text == u"Alpha [off]" &&
           placed->lines[1].bounds.x == 42, "Appearance controls disabled wording and option geometry");
+}
+
+void measureCanGrowStorageAndRemoveAnEarlierComponent() {
+    auto ui = test::createUi();
+    const auto earlier = test::requireValue(ui->addButton({.id = "z-earlier", .label = u"Earlier"}));
+    const auto survivor = test::requireValue(ui->addButton({.id = "a-survivor", .label = u"Survivor"}));
+    test::CallingMeasure measure;
+    bool firstMeasure = true;
+    measure.call = [&] {
+        if (!std::exchange(firstMeasure, false)) return;
+        check(bool(earlier.remove()), "Measurement can retire a previous component");
+        for (int i = 0; i < 64; ++i)
+            test::requireValue(ui->addButton({.id = "added-" + std::to_string(i)}));
+    };
+    ScrollState scroll;
+    const auto node = layout::component(survivor);
+    const auto frame = arrange(node, *ui, webAppearance(), measure, 300, 200, 1.f, scroll);
+    const auto* placed = frame.find(survivor);
+    check(!firstMeasure && frame.result && placed && !placed->lines.empty() &&
+          placed->lines.front().text == u"Survivor", "Arrangement keeps the original component across measurement");
+    const auto children = test::requireValue(ui->semantics().children({}));
+    check(children.size() == 65 && children.front() == NodeRef{"a-survivor"} &&
+          children[1] == NodeRef{"added-0"} && children.back() == NodeRef{"added-63"},
+          "Retirement and growth preserve the order of surviving declarations");
+}
+
+void measurementDoesNotPublishAReopenedDropdown() {
+    auto ui = test::createUi();
+    const auto dropdown = test::requireValue(ui->addDropdown({.id = "choice"}, {{{"a"}, u"Alpha"}}));
+    check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"a"}}; }, [](auto) { return [] {}; }})),
+          "Connect the dropdown read source");
+    check(bool(dropdown.connectImmediate([](const Change<DropdownHandle>&) { return Result{}; })),
+          "Connect the dropdown writer");
+    const auto node = layout::component(dropdown);
+    test::CallingMeasure measure;
+    ScrollState scroll;
+    int closedMeasurements = 0;
+    measure.call = [&] { ++closedMeasurements; };
+    check(bool(arrange(node, *ui, webAppearance(), measure, 320, 240, 1.f, scroll).result),
+          "Measure the closed dropdown");
+
+    check(bool(dropdown.open()), "Open dropdown before layout");
+    int measurements = 0;
+    bool reopened = false;
+    measure.call = [&] {
+        // The popup adds a line-height measurement before measuring its first option.
+        if (++measurements != closedMeasurements + 2) return;
+        reopened = bool(dropdown.open());
+    };
+    const auto interrupted = arrange(node, *ui, webAppearance(), measure, 320, 240, 1.f, scroll);
+    const auto hasPanel = [](const Frame& frame) {
+        return std::ranges::any_of(frame.overlays, [](const Placement& item) { return item.dropdownPanel; });
+    };
+    check(reopened && interrupted.result && test::requireValue(dropdown.describe()).expanded,
+          "The measurement callback reopened the same dropdown");
+    check(!hasPanel(interrupted), "Layout does not publish the interrupted opening");
+
+    measure.call = [] {};
+    const auto fresh = arrange(node, *ui, webAppearance(), measure, 320, 240, 1.f, scroll);
+    check(fresh.result && hasPanel(fresh), "A fresh layout publishes the new opening");
 }
 
 void registeredComponentReachesLayoutHitAndInput() {
@@ -368,6 +429,8 @@ void pointerHitsMapToThePaintedCaretPositions() {
 void longTextKeepsCaretVisibleAndResetClearsOffset() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     auto nameField = ui.addTextField({.id = "name", .value = std::u16string(60, u'A')}).value.value();
+    auto& state = detail::access(ui);
+    const auto nameIdentity = state.layoutIdentity(*state.find("name"));
     (void)ui.addButton({.id = "apply"}).value.value();
     nameField.connectSource({[] { return std::u16string(60, u'A'); }, [](std::function<void()>) { return [] {}; }});
     nameField.connectConfirmed([](const Change<TextFieldHandle>&) { return Result{}; });
@@ -384,7 +447,7 @@ void longTextKeepsCaretVisibleAndResetClearsOffset() {
     detail::access(ui).focus("apply");
     arrange(page, ui, webAppearance(), measure, 300, 200, 1.f, scroll);
     check(detail::access(ui).textOffset("name") > 0, "Leaving the field keeps its display offset");
-    detail::access(ui).replaceRich("name", {u"測試使用者", {}});
+    state.replaceRich(nameIdentity, {u"測試使用者", {}});
     check(detail::access(ui).textOffset("name") == 0 && detail::access(ui).undo("name").status == Status::emptyHistory, "Owner reset clears offset and history");
 }
 }
@@ -704,6 +767,37 @@ void dialogContentTallerThanTheWindowScrollsInsideThePanel() {
     check(scroll.offset == 0 && frame.maximum == 0 && frame.thumb.h == 0, "The page's own scroll state and fields stay the page's");
 }
 
+// A source may fail at any read of the arrangement, also once the dialog's content is being placed in its viewport.
+void dialogContentWhoseSourceFailsEndsTheArrangement() {
+    int failures = 0;
+    for (int failing = 1;; ++failing) {
+        auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+        std::vector<OptionItem> items;
+        for (int i = 0; i < 30; ++i) items.push_back({{std::to_string(i)}, u"Row"});
+        const auto background = test::requireValue(ui.addButton({.id = "background"}));
+        const auto list = test::requireValue(ui.addList({.id = "list"}, items));
+        int remaining = 0;
+        check(bool(list.connectSource({[&]() -> std::optional<OptionValue> {
+            if (remaining > 0 && --remaining == 0) throw std::runtime_error("Read failed");
+            return OptionValue{"0"};
+        }, test::ignoreNotifications})), "Connect the list");
+        const auto dialog = test::requireValue(ui.addDialog("dialog", {list}, list, background, [](bool) {}));
+        check(bool(dialog.open()), "Open the dialog");
+        const auto root = layout::modal(layout::component(background), layout::component(list), dialog);
+        FakeMeasure measure; ScrollState scroll;
+        remaining = failing;
+        const auto frame = arrange(root, ui, webAppearance(), measure, 600, 300, 1, scroll);
+        if (remaining > 0) {
+            check(frame.result && frame.modal && verticalScrollRegions(frame) == 1, "The dialog's content scrolls inside the panel");
+            break;
+        }
+        ++failures;
+        check(frame.result.status == Status::failed && frame.items.empty() && frame.regions.empty() && ui.stopReason(),
+              "A failed read ends the arrangement with an empty failed frame");
+    }
+    check(failures > 0, "The arrangement reads the list");
+}
+
 void dialogContentThatScrollsItselfGetsNoSecondScrollRegion() {
     ButtonDialog page(8);
     ScrollState own;
@@ -805,43 +899,159 @@ void insideRequiresTheWholeRectToLieWithinTheOuterOne() {
     test::check(!test::inside({15, 0, 0, 5}, outer) && !test::inside({0, 15, 5, 0}, outer), "A zero-area rect beyond the outer one is outside");
     test::check(!test::inside({-1, 0, 4, 4}, outer) && !test::inside({0, -1, 4, 4}, outer) && !test::inside({8, 0, 4, 4}, outer) && !test::inside({0, 8, 4, 4}, outer), "A rect crossing any edge is outside");
 }
-int main() {
-    const test::Case cases[] = {{"test::inside rejects a zero-area rect beyond the outer one", insideRequiresTheWholeRectToLieWithinTheOuterOne},
-        {"frame input failure contracts", frameInputDistinguishesMissUsageAndInternalFailure},
-        {"thumb position rounding", thumbPositionRoundsAndClamps},
-        {"modal long dropdown", modalLongDropdown}, {"long dropdown viewport", longDropdownViewport},
-        {"multiple dialog layout", multipleDialogLayout},
-        {"#307 dialog that fits has no scroll region and keeps its placement", dialogThatFitsHasNoScrollRegionAndKeepsItsPlacement},
-        {"#307 dialog taller than the window scrolls inside the panel", dialogContentTallerThanTheWindowScrollsInsideThePanel},
-        {"#307 dialog content with its own scroll gets no second region", dialogContentThatScrollsItselfGetsNoSecondScrollRegion},
-        {"Appearance controls component words and geometry", appearanceControlsComponentWordsAndGeometry},
-        {"G11 reveal cross-page error", crossPageErrorIsRevealedInFirstFrame},
-        {"C09 only active page is drawn", inactivePageMembersDoNotPaintOrHit},
-        {"B03 nested reveal", nestedScrollRevealsTheListTarget},
-        {"R02 list keyboard row reveal and clipped hit", listRevealsTheKeyboardRowAndClipsHits},
-        {"N06 assembled layout with long text and type size", assembledLayoutHandlesLongTextAndLargerType},
-        {"B04 popup topmost hit and placement", dropdownPopupOverlapsAndUsesTopmostHit},
-        {"R05 dropdown states are readable", dropdownStatesAreReadableWithoutColor},
-        {"B04 stack and popup edge placement", stackAndPopupEdgesFollowPaintOrder},
-        {"C07 slider track and drag", sliderTrackAndDragShareGeometry},
-        {"C05 radio pointer geometry", radioOptionsShareGeometryWithPointerInput},
-        {"Registered component reaches layout, hit and input", registeredComponentReachesLayoutHitAndInput},
-        {"#206 1-4 invalid nested scroll height", layoutRejectsInvalidScrollHeight},
-        {"#206 1-4 invalid vertical text height", layoutRejectsInvalidVerticalHeight},
-        {"#206 1-5 removed component reference", layoutRejectsRemovedComponent},
-        {"Arrange reports an internal failure", arrangeReportsInternalFailure},
-        {"Layout rejects foreign and expired handles", layoutRejectsForeignOrExpiredHandles},
-        {"AC05 long label wraps and pushes following components down", longLabelWrapsAndPushesFollowingComponentsDown},
-        {"AC05 Latin words wrap at spaces", latinWordsWrapAtSpaces},
-        {"Disabled button cue fits narrow bounds", disabledButtonCueFitsNarrowBounds},
-        {"B01 command kinds are placed like buttons", commandKindsArePlacedLikeButtons},
-        {"AC12 field roles stay with their field in both appearances", fieldRolesStayWithTheirFieldInBothAppearances},
-        {"AC13 narrow window moves results below", narrowWindowMovesResultsBelow},
-        {"AC13 scrolling reveals focus and clips hits", scrollingRevealsFocusAndClipsHits},
-        {"R06 resize after deep scroll settles in the first frame", resizeAfterDeepScrollSettlesInTheFirstFrame},
-        {"AC08 pointer hits map to the painted caret positions", pointerHitsMapToThePaintedCaretPositions},
-        {"an unfocused field keeps its first text across a text size change", anUnfocusedFieldKeepsItsFirstTextAcrossATextSizeChange},
-        {"AC04 long text keeps caret visible and reset clears offset", longTextKeepsCaretVisibleAndResetClearsOffset},
-    };
-    return test::run("layout", cases);
+TEST(layout, test_inside_rejects_a_zero_area_rect_beyond_the_outer_one) {
+    insideRequiresTheWholeRectToLieWithinTheOuterOne();
+}
+
+TEST(layout, frame_input_failure_contracts) {
+    frameInputDistinguishesMissUsageAndInternalFailure();
+}
+
+TEST(layout, thumb_position_rounding) {
+    thumbPositionRoundsAndClamps();
+}
+
+TEST(layout, measurement_does_not_publish_reopened_dropdown) {
+    measurementDoesNotPublishAReopenedDropdown();
+}
+
+TEST(layout, modal_long_dropdown) {
+    modalLongDropdown();
+}
+
+TEST(layout, long_dropdown_viewport) {
+    longDropdownViewport();
+}
+
+TEST(layout, multiple_dialog_layout) {
+    multipleDialogLayout();
+}
+
+TEST(layout, 307_dialog_that_fits_has_no_scroll_region_and_keeps_its_placement) {
+    dialogThatFitsHasNoScrollRegionAndKeepsItsPlacement();
+}
+
+TEST(layout, 307_dialog_taller_than_the_window_scrolls_inside_the_panel) {
+    dialogContentTallerThanTheWindowScrollsInsideThePanel();
+    dialogContentWhoseSourceFailsEndsTheArrangement();
+}
+
+TEST(layout, 307_dialog_content_with_its_own_scroll_gets_no_second_region) {
+    dialogContentThatScrollsItselfGetsNoSecondScrollRegion();
+}
+
+TEST(layout, Appearance_controls_component_words_and_geometry) {
+    appearanceControlsComponentWordsAndGeometry();
+}
+
+TEST(layout, G11_reveal_cross_page_error) {
+    crossPageErrorIsRevealedInFirstFrame();
+}
+
+TEST(layout, C09_only_active_page_is_drawn) {
+    inactivePageMembersDoNotPaintOrHit();
+}
+
+TEST(layout, B03_nested_reveal) {
+    nestedScrollRevealsTheListTarget();
+}
+
+TEST(layout, R02_list_keyboard_row_reveal_and_clipped_hit) {
+    listRevealsTheKeyboardRowAndClipsHits();
+}
+
+TEST(layout, N06_assembled_layout_with_long_text_and_type_size) {
+    assembledLayoutHandlesLongTextAndLargerType();
+}
+
+TEST(layout, B04_popup_topmost_hit_and_placement) {
+    dropdownPopupOverlapsAndUsesTopmostHit();
+}
+
+TEST(layout, R05_dropdown_states_are_readable) {
+    dropdownStatesAreReadableWithoutColor();
+}
+
+TEST(layout, B04_stack_and_popup_edge_placement) {
+    stackAndPopupEdgesFollowPaintOrder();
+}
+
+TEST(layout, C07_slider_track_and_drag) {
+    sliderTrackAndDragShareGeometry();
+}
+
+TEST(layout, C05_radio_pointer_geometry) {
+    radioOptionsShareGeometryWithPointerInput();
+}
+
+TEST(layout, Measurement_can_grow_storage_and_retire_an_earlier_component) {
+    measureCanGrowStorageAndRemoveAnEarlierComponent();
+}
+
+TEST(layout, Registered_component_reaches_layout_hit_and_input) {
+    registeredComponentReachesLayoutHitAndInput();
+}
+
+TEST(layout, 206_1_4_invalid_nested_scroll_height) {
+    layoutRejectsInvalidScrollHeight();
+}
+
+TEST(layout, 206_1_4_invalid_vertical_text_height) {
+    layoutRejectsInvalidVerticalHeight();
+}
+
+TEST(layout, 206_1_5_removed_component_reference) {
+    layoutRejectsRemovedComponent();
+}
+
+TEST(layout, Arrange_reports_an_internal_failure) {
+    arrangeReportsInternalFailure();
+}
+
+TEST(layout, Layout_rejects_foreign_and_expired_handles) {
+    layoutRejectsForeignOrExpiredHandles();
+}
+
+TEST(layout, AC05_long_label_wraps_and_pushes_following_components_down) {
+    longLabelWrapsAndPushesFollowingComponentsDown();
+}
+
+TEST(layout, AC05_Latin_words_wrap_at_spaces) {
+    latinWordsWrapAtSpaces();
+}
+
+TEST(layout, Disabled_button_cue_fits_narrow_bounds) {
+    disabledButtonCueFitsNarrowBounds();
+}
+
+TEST(layout, B01_command_kinds_are_placed_like_buttons) {
+    commandKindsArePlacedLikeButtons();
+}
+
+TEST(layout, AC12_field_roles_stay_with_their_field_in_both_appearances) {
+    fieldRolesStayWithTheirFieldInBothAppearances();
+}
+
+TEST(layout, AC13_narrow_window_moves_results_below) {
+    narrowWindowMovesResultsBelow();
+}
+
+TEST(layout, AC13_scrolling_reveals_focus_and_clips_hits) {
+    scrollingRevealsFocusAndClipsHits();
+}
+
+TEST(layout, R06_resize_after_deep_scroll_settles_in_the_first_frame) {
+    resizeAfterDeepScrollSettlesInTheFirstFrame();
+}
+
+TEST(layout, AC08_pointer_hits_map_to_the_painted_caret_positions) {
+    pointerHitsMapToThePaintedCaretPositions();
+}
+
+TEST(layout, an_unfocused_field_keeps_its_first_text_across_a_text_size_change) {
+    anUnfocusedFieldKeepsItsFirstTextAcrossATextSizeChange();
+}
+
+TEST(layout, AC04_long_text_keeps_caret_visible_and_reset_clears_offset) {
+    longTextKeepsCaretVisibleAndResetClearsOffset();
 }

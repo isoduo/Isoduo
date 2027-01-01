@@ -1,0 +1,35 @@
+include_guard()
+
+# A receipt is all the draft job takes from a stress job. Write one only after
+# the suite's own inventory accepted every iteration. Raw evidence stays on the
+# runner.
+set(stress_suites clipboard_stress uia-stress)
+
+function(stress_receipt out suite)
+  if(suite STREQUAL "clipboard_stress")
+    set(iterations 100)
+  elseif(suite STREQUAL "uia-stress")
+    set(iterations 20)
+  else()
+    message(FATAL_ERROR "Unknown stress suite ${suite}")
+  endif()
+  set(receipt "{}")
+  set(suite_name "${suite}")
+  set(repository "$ENV{GITHUB_REPOSITORY}")
+  set(revision "$ENV{GITHUB_SHA}")
+  set(request_id "$ENV{GITHUB_RUN_ID}-$ENV{GITHUB_RUN_ATTEMPT}")
+  set(configuration windows-clang-cl-release)
+  string(JSON receipt SET "${receipt}" suite "\"${suite_name}\"")
+  foreach(field IN ITEMS repository revision request_id configuration)
+    string(JSON receipt SET "${receipt}" ${field} "\"${${field}}\"")
+  endforeach()
+  foreach(appearance IN ITEMS web material)
+    string(JSON receipt SET "${receipt}" ${appearance} ${iterations})
+  endforeach()
+  set("${out}" "${receipt}" PARENT_SCOPE)
+endfunction()
+
+function(write_stress_receipt directory suite)
+  stress_receipt(receipt "${suite}")
+  file(WRITE "${directory}/${suite}.json" "${receipt}\n")
+endfunction()

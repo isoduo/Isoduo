@@ -1,0 +1,22 @@
+# Both appearances run serially. Compare the entire ordered TSV, including
+# the final newline. No duplicate, partial or extra record can earn credit.
+# Each trailing argument is one expected case/status/evidence tuple.
+function(candidate_iterations out identity repeat rows)
+  if(ARGC LESS 5 OR NOT repeat MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "Empty candidate inventory")
+  endif()
+  set(expected "appearance\tcase\tstatus\tevidence\n")
+  math(EXPR last "${ARGC} - 1")
+  foreach(i RANGE 1 ${repeat})
+    foreach(appearance IN ITEMS web material)
+      foreach(index RANGE 4 ${last})
+        string(APPEND expected "${identity}/${appearance}-${i}\t${ARGV${index}}\n")
+      endforeach()
+    endforeach()
+  endforeach()
+  set(problem "")
+  if(NOT rows STREQUAL expected)
+    set(problem "Expected ${repeat} complete Web and Material iterations for ${identity}. Inspect the first-attempt TSV.")
+  endif()
+  set("${out}" "${problem}" PARENT_SCOPE)
+endfunction()

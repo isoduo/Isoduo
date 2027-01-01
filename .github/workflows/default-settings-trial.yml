@@ -1,0 +1,47 @@
+# Advisory only. This job is outside the required verdict and the UIA trial.
+name: Windows default settings trial
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  default-settings-trial:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      MESA_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.2.5/mesa3d-26.2.5-release-msvc.7z
+      MESA_SHA256: 997123ef4ce8896204ab912d5b54f19372c487ff9835bcefafa2fca23b8953c2
+      GALLIUM_DRIVER: llvmpipe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: '14.44'
+      - name: Configure Release
+        run: cmake --preset windows-clang-cl-release -DISODUO_TRIAL_WINDOWS_DEFAULT_SETTINGS=ON
+      - name: Build smoke driver and both appearances
+        run: cmake --build --preset windows-clang-cl-release --parallel 2 --target isoduo_demo_settings_smoke isoduo_settings_demo_web isoduo_settings_demo_material
+      - name: Install verified Mesa DLLs
+        run: cmake -DDESTINATION=build/Release -P cmake/InstallMesa.cmake
+      - name: Run and verify the default-profile trial
+        env:
+          ISODUO_TRIAL_RUNNER: ${{ runner.environment }}
+        run: cmake -P cmake/RunDefaultSettingsTrial.cmake
+      - name: Upload trial evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: default-settings-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/Release/settings-profile-${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: error

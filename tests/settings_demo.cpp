@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "settings_demo.hpp"
 #include "failure_flow.hpp"
 #include "failure_diagnostic.hpp"
@@ -455,7 +456,7 @@ void accentFollowsTheExistingAppearanceComponentsInTabOrder() {
     auto at = [&](const char* id) { return std::find(order.begin(), order.end(), std::string(id)) - order.begin(); };
     test::check(at("appearance.text_size") < at("appearance.dark") && at("appearance.dark") < at("appearance.compact") && at("appearance.compact") < at("appearance.accent") && at("appearance.accent") < at("appearance.reset"), "accent dropdown comes after the existing components so their keyboard order is unchanged");
 }
-void exercise() {
+void settingsWalkthrough() {
     settingsDemo::Demo demo;
     test::check(test::requireValue(demo.nav.selected()).id == "general", "general selected initially");
     auto navigation = demo.ui.semantics().get({"app.nav"});
@@ -636,7 +637,7 @@ void itemSearchCountAndEmptyState() {
                 test::check(std::find(paint.drawn.begin(), paint.drawn.end(), u"No items") != paint.drawn.end(), "empty-list message is painted");
             }
             test::check(state.describe("app.status")->value == status, "search keeps status");
-            test::check(!state.describe("app.undo")->enabled, "search does not create history");
+            test::check(!state.describe("app.undo").value().enabled, "search does not create history");
         }
     }
 }
@@ -720,7 +721,7 @@ void it03UnchangedEditHasNoHistory() {
     test::check(bool(state.invoke("app.undo")), "undo changed edit");
     items=test::requireValue(demo.itemsList.describe()).items;
     test::check(items[4].label==u"Shared Template" && items[5].label==u"Shared Template", "one undo restores T006");
-    test::check(!state.describe("app.undo")->enabled, "unchanged edit adds no history step");
+    test::check(!state.describe("app.undo").value().enabled, "unchanged edit adds no history step");
 }
 
 void hs03ValueEqualityAndSavedName() {
@@ -728,15 +729,15 @@ void hs03ValueEqualityAndSavedName() {
     std::u16string title; demo.onDirtyChanged([&](bool value) { title = value ? u"*Settings Demo" : u"Settings Demo"; });
     demo.volume.focus(); demo.volume.setValue(45); demo.nav.focus();
     demo.volume.focus(); demo.volume.setValue(40); demo.nav.focus();
-    test::check(title==u"Settings Demo" && !state.describe("app.save")->enabled, "returned volume equals baseline");
+    test::check(title==u"Settings Demo" && !state.describe("app.save").value().enabled, "returned volume equals baseline");
     test::check(bool(state.invoke("app.undo")) && test::requireValue(demo.volume.draft())==45, "undo second focus period");
     test::check(bool(state.invoke("app.undo")) && test::requireValue(demo.volume.draft())==40, "undo first focus period");
-    test::check(!state.describe("app.undo")->enabled, "exactly two volume steps");
+    test::check(!state.describe("app.undo").value().enabled, "exactly two volume steps");
     demo.notices.toggle(); test::check(bool(state.invoke("app.save")), "save changed baseline");
     demo.name.focus(); demo.name.setValue(u"New name"); demo.nav.focus();
     test::check(title==u"*Settings Demo", "name change marks title dirty");
     test::check(bool(state.invoke("app.undo")), "undo name after save");
-    test::check(title==u"Settings Demo" && !state.describe("app.save")->enabled, "undo to saved value clears title marker");
+    test::check(title==u"Settings Demo" && !state.describe("app.save").value().enabled, "undo to saved value clears title marker");
     test::check(state.describe("app.status")->value == u"All changes saved", "saved status restored");
 }
 
@@ -750,7 +751,7 @@ void hs02UndoRedoSequence() {
     test::check(bool(state.invoke("app.redo")), "redo notices");
     test::check(!test::requireValue(demo.notices.draft()) && test::requireValue(demo.mode.draft()) == OptionValue{"normal"}, "notices redone");
     test::check(bool(demo.region.select({"south"})), "change region");
-    test::check(test::requireValue(demo.region.draft()) == OptionValue{"south"} && !state.describe("app.redo")->enabled, "new region clears redo");
+    test::check(test::requireValue(demo.region.draft()) == OptionValue{"south"} && !state.describe("app.redo").value().enabled, "new region clears redo");
 }
 
 void historyDeleteRestore() {
@@ -785,10 +786,10 @@ void historyLimitAndBranch() {
     settingsDemo::Demo demo; auto& state=detail::access(demo.ui);
     for (int i=0; i<101; ++i) test::check(bool(demo.notices.toggle()), "toggle step");
     for (int i=0; i<100; ++i) test::check(bool(state.invoke("app.undo")), "undo retained step");
-    test::check(!state.describe("app.undo")->enabled && !test::requireValue(demo.notices.draft()), "oldest step is discarded");
+    test::check(!state.describe("app.undo").value().enabled && !test::requireValue(demo.notices.draft()), "oldest step is discarded");
     test::check(bool(state.invoke("app.redo")), "redo retained step");
     demo.volume.setValue(45);
-    test::check(!state.describe("app.redo")->enabled, "new step clears redo");
+    test::check(!state.describe("app.redo").value().enabled, "new step clears redo");
 }
 
 void historyPresentation() {
@@ -824,9 +825,9 @@ void historySaveFocusedName() {
     settingsDemo::Demo demo; auto& state=detail::access(demo.ui);
     demo.name.focus(); demo.name.setValue(u"Station");
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'S'})), "save commits focused name");
-    test::check(!state.describe("app.save")->enabled, "saved draft is clean");
+    test::check(!state.describe("app.save").value().enabled, "saved draft is clean");
     demo.nav.focus();
-    test::check(!state.describe("app.save")->enabled, "blur after save remains clean");
+    test::check(!state.describe("app.save").value().enabled, "blur after save remains clean");
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'Z'})), "name save keeps history");
     test::check(test::requireValue(demo.name.draft()) == u"\u6e2c\u8a66\u4f7f\u7528\u8005", "undo returns old name");
 }
@@ -883,7 +884,7 @@ void historySaveRevert() {
     demo.notices.toggle();
     test::check(state.describe("app.save")->enabled, "changed document can be saved");
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'S'})), "save shortcut");
-    test::check(!state.describe("app.save")->enabled, "save clears dirty state");
+    test::check(!state.describe("app.save").value().enabled, "save clears dirty state");
     state.keyUp(Key::other);
     test::check(bool(state.keyDown({.ctrl=true, .letter=u'Z'})), "undo after save");
     test::check(test::requireValue(demo.notices.draft()), "undo restores original value");
@@ -1236,7 +1237,7 @@ void itemNoteIsRichWithAStyleBar() {
     test::check(bool(demo.itemNoteBold.invoke()), "press the bold button");
     auto spans = [&] { return test::requireValue(demo.itemNote.richValue()).spans; };
     test::check(spans() == std::vector<StyleSpan>{{.start = 0, .length = 2, .bold = true}}, "the selection is bold");
-    test::check(host.focused() == "items.dialog.note" && host.edit("items.dialog.note")->selection.anchor == 0 && host.edit("items.dialog.note")->selection.caret == 2,
+    test::check(host.focused() == "items.dialog.note" && host.editSnapshot("items.dialog.note")->selection.anchor == 0 && host.editSnapshot("items.dialog.note")->selection.caret == 2,
                 "the focus is back in the note and the selection is unchanged");
     host.focus("items.dialog.note.italic"); demo.itemNoteItalic.invoke();
     host.focus("items.dialog.note.underline"); demo.itemNoteUnderline.invoke();
@@ -1457,4 +1458,352 @@ void itemsContextMenuActsOnTheClickedRow() {
     test::check(bool(core.keyDown({.key = Key::enter})) && test::requireValue(demo.deleteDialog.isOpen()), "Down, Down, Enter runs Delete");
 }
 
-int main() { const test::Case cases[] = {{"items context menu", itemsContextMenuActsOnTheClickedRow}, {"focus ring components are on the appearance page with their de", focusRingComponentsAreOnTheAppearancePageWithTheirDefaults}, {"the focus ring components apply to the presentation", theFocusRingComponentsApplyToThePresentation}, {"a document that cannot be applied reports it", aDocumentThatCannotBeAppliedReportsTheFailure}, {"unchecking same-as-component starts at the appearance radius", uncheckingSameAsTheComponentStartsFromTheAppearancesOwnRadius}, {"the indicator off disables the other three and keeps their v", theIndicatorOffDisablesTheOtherThreeAndKeepsTheirValues}, {"ring colors pass three to one everywhere and follow the acce", ringColorsPassThreeToOneEverywhereAndFollowTheAccentByDefault}, {"ring colors paint the focus indicator", ringColorsPaintTheFocusIndicator}, {"the focus ring settings are history saved state and reset", theFocusRingSettingsAreHistorySavedStateAndReset}, {"undo while a ring slider has focus starts a new step", undoWhileARingSliderKeepsTheFocusStartsANewHistoryStep}, {"loading a document applies the focus ring settings", loadingADocumentAppliesTheFocusRingSettings}, {"slider undo redo land at once", sliderUndoRedoLandAtOnce}, {"item note multi-line", itemNoteIsAMultilineField}, {"item note rich", itemNoteIsRichWithAStyleBar}, {"note colors readable", noteColorsAreReadableInEveryAppearanceAndTheme}, {"slider thumb follows pointer", sliderThumbFollowsPointerValueSnaps}, {"slider thumb track ends", sliderThumbStopsAtTrackEnds}, {"slider interrupted drag", sliderInterruptedDragReturnsToTick}, {"slider one write and one undo", sliderDragIsOneWritePerValueAndOneUndo}, {"slider drag frozen basis", sliderDragBasisIsFrozenWhenLayoutMoves}, {"failure draft save", failureDraftSave}, {"failure choices", failureChoices}, {"close invalid name", closeInvalidName}, {"failure retry flow", failureRetryFlow}, {"close save and layout", closeSaveAndLayout}, {"close item draft", closeItemDraft}, {"close dialog flow", closeDialogFlow}, {"appearance interleaved history", appearanceInterleavedHistory}, {"appearance missing font", appearanceMissingFont}, {"appearance font", appearanceFontHistory}, {"appearance toggle and reset", appearanceToggleReset}, {"HS08 appearance size", appearanceSizeHistory}, {"HS01 counted steps", hs01StepMatrix}, {"HS01 non-history", hs01NonHistoryMatrix}, {"IT03 no-op edit history", it03UnchangedEditHasNoHistory}, {"HS03 value and saved state", hs03ValueEqualityAndSavedName}, {"HS02 full sequence", hs02UndoRedoSequence}, {"history toggle undo", historyToggleUndo}, {"history save", historySaveRevert}, {"history draft", historyDraftDirty}, {"history slider", historySliderGroup}, {"history title", historyTitleNotification}, {"history invalid", historyInvalidDraft}, {"history invalid save", historyInvalidSave}, {"history save name", historySaveFocusedName}, {"history revert", historyRevertIsUndoable}, {"history items", historyItems}, {"history presentation", historyPresentation}, {"history limit", historyLimitAndBranch}, {"history field", historyFieldShortcuts}, {"history delete", historyDeleteRestore}, {"history repeat", historyKeyRepeat}, {"About keyboard scroll", aboutKeyboardScroll}, {"TD01 failure diagnostic", td01FailureDiagnostic}, {"About licenses", aboutLicenses}, {"demo text flow", demoTextFlow}, {"About page content", aboutPageContent}, {"About vertical label", aboutVerticalLabel}, {"settings demo", exercise}, {"IT01 search count and empty state", itemSearchCountAndEmptyState}, {"semantic navigation pages", semanticNavigationPages}, {"semantic Items dialogs", semanticItemsAndDialogs}, {"accent choices pass contrast", accentChoicesPassContrastEverywhere}, {"accent repaints page", accentChoiceRepaintsThePageInTheChosenColor}, {"accent history and reset", accentIsHistorySavedStateAndReset}, {"accent loaded from document", loadingADocumentAppliesItsAccent}, {"accent tab order", accentFollowsTheExistingAppearanceComponentsInTabOrder}, {"justify-left checkbox", theJustifyLeftCheckboxSwitchesThePresentationSetting}, {"dark newer components", darkNewComponentSweep}, {"compact newer components", compactNewComponentLayout}}; return test::run("settings demo", cases); }
+// Legacy case: items context menu
+TEST(SettingsDemo, itemsContextMenuActsOnTheClickedRow) {
+    itemsContextMenuActsOnTheClickedRow();
+}
+
+// Legacy case: focus ring components are on the appearance page with their de
+TEST(SettingsDemo, focusRingComponentsAreOnTheAppearancePageWithTheirDefaults) {
+    focusRingComponentsAreOnTheAppearancePageWithTheirDefaults();
+}
+
+// Legacy case: the focus ring components apply to the presentation
+TEST(SettingsDemo, theFocusRingComponentsApplyToThePresentation) {
+    theFocusRingComponentsApplyToThePresentation();
+}
+
+// Legacy case: a document that cannot be applied reports it
+TEST(SettingsDemo, aDocumentThatCannotBeAppliedReportsTheFailure) {
+    aDocumentThatCannotBeAppliedReportsTheFailure();
+}
+
+// Legacy case: unchecking same-as-component starts at the appearance radius
+TEST(SettingsDemo, uncheckingSameAsTheComponentStartsFromTheAppearancesOwnRadius) {
+    uncheckingSameAsTheComponentStartsFromTheAppearancesOwnRadius();
+}
+
+// Legacy case: the indicator off disables the other three and keeps their v
+TEST(SettingsDemo, theIndicatorOffDisablesTheOtherThreeAndKeepsTheirValues) {
+    theIndicatorOffDisablesTheOtherThreeAndKeepsTheirValues();
+}
+
+// Legacy case: ring colors pass three to one everywhere and follow the acce
+TEST(SettingsDemo, ringColorsPassThreeToOneEverywhereAndFollowTheAccentByDefault) {
+    ringColorsPassThreeToOneEverywhereAndFollowTheAccentByDefault();
+}
+
+// Legacy case: ring colors paint the focus indicator
+TEST(SettingsDemo, ringColorsPaintTheFocusIndicator) {
+    ringColorsPaintTheFocusIndicator();
+}
+
+// Legacy case: the focus ring settings are history saved state and reset
+TEST(SettingsDemo, theFocusRingSettingsAreHistorySavedStateAndReset) {
+    theFocusRingSettingsAreHistorySavedStateAndReset();
+}
+
+// Legacy case: undo while a ring slider has focus starts a new step
+TEST(SettingsDemo, undoWhileARingSliderKeepsTheFocusStartsANewHistoryStep) {
+    undoWhileARingSliderKeepsTheFocusStartsANewHistoryStep();
+}
+
+// Legacy case: loading a document applies the focus ring settings
+TEST(SettingsDemo, loadingADocumentAppliesTheFocusRingSettings) {
+    loadingADocumentAppliesTheFocusRingSettings();
+}
+
+// Legacy case: slider undo redo land at once
+TEST(SettingsDemo, sliderUndoRedoLandAtOnce) {
+    sliderUndoRedoLandAtOnce();
+}
+
+// Legacy case: item note multi-line
+TEST(SettingsDemo, itemNoteIsAMultilineField) {
+    itemNoteIsAMultilineField();
+}
+
+// Legacy case: item note rich
+TEST(SettingsDemo, itemNoteIsRichWithAStyleBar) {
+    itemNoteIsRichWithAStyleBar();
+}
+
+// Legacy case: note colors readable
+TEST(SettingsDemo, noteColorsAreReadableInEveryAppearanceAndTheme) {
+    noteColorsAreReadableInEveryAppearanceAndTheme();
+}
+
+// Legacy case: slider thumb follows pointer
+TEST(SettingsDemo, sliderThumbFollowsPointerValueSnaps) {
+    sliderThumbFollowsPointerValueSnaps();
+}
+
+// Legacy case: slider thumb track ends
+TEST(SettingsDemo, sliderThumbStopsAtTrackEnds) {
+    sliderThumbStopsAtTrackEnds();
+}
+
+// Legacy case: slider interrupted drag
+TEST(SettingsDemo, sliderInterruptedDragReturnsToTick) {
+    sliderInterruptedDragReturnsToTick();
+}
+
+// Legacy case: slider one write and one undo
+TEST(SettingsDemo, sliderDragIsOneWritePerValueAndOneUndo) {
+    sliderDragIsOneWritePerValueAndOneUndo();
+}
+
+// Legacy case: slider drag frozen basis
+TEST(SettingsDemo, sliderDragBasisIsFrozenWhenLayoutMoves) {
+    sliderDragBasisIsFrozenWhenLayoutMoves();
+}
+
+// Legacy case: failure draft save
+TEST(SettingsDemo, failureDraftSave) {
+    failureDraftSave();
+}
+
+// Legacy case: failure choices
+TEST(SettingsDemo, failureChoices) {
+    failureChoices();
+}
+
+// Legacy case: close invalid name
+TEST(SettingsDemo, closeInvalidName) {
+    closeInvalidName();
+}
+
+// Legacy case: failure retry flow
+TEST(SettingsDemo, failureRetryFlow) {
+    failureRetryFlow();
+}
+
+// Legacy case: close save and layout
+TEST(SettingsDemo, closeSaveAndLayout) {
+    closeSaveAndLayout();
+}
+
+// Legacy case: close item draft
+TEST(SettingsDemo, closeItemDraft) {
+    closeItemDraft();
+}
+
+// Legacy case: close dialog flow
+TEST(SettingsDemo, closeDialogFlow) {
+    closeDialogFlow();
+}
+
+// Legacy case: appearance interleaved history
+TEST(SettingsDemo, appearanceInterleavedHistory) {
+    appearanceInterleavedHistory();
+}
+
+// Legacy case: appearance missing font
+TEST(SettingsDemo, appearanceMissingFont) {
+    appearanceMissingFont();
+}
+
+// Legacy case: appearance font
+TEST(SettingsDemo, appearanceFontHistory) {
+    appearanceFontHistory();
+}
+
+// Legacy case: appearance toggle and reset
+TEST(SettingsDemo, appearanceToggleReset) {
+    appearanceToggleReset();
+}
+
+// Legacy case: HS08 appearance size
+TEST(SettingsDemo, appearanceSizeHistory) {
+    appearanceSizeHistory();
+}
+
+// Legacy case: HS01 counted steps
+TEST(SettingsDemo, hs01StepMatrix) {
+    hs01StepMatrix();
+}
+
+// Legacy case: HS01 non-history
+TEST(SettingsDemo, hs01NonHistoryMatrix) {
+    hs01NonHistoryMatrix();
+}
+
+// Legacy case: IT03 no-op edit history
+TEST(SettingsDemo, it03UnchangedEditHasNoHistory) {
+    it03UnchangedEditHasNoHistory();
+}
+
+// Legacy case: HS03 value and saved state
+TEST(SettingsDemo, hs03ValueEqualityAndSavedName) {
+    hs03ValueEqualityAndSavedName();
+}
+
+// Legacy case: HS02 full sequence
+TEST(SettingsDemo, hs02UndoRedoSequence) {
+    hs02UndoRedoSequence();
+}
+
+// Legacy case: history toggle undo
+TEST(SettingsDemo, historyToggleUndo) {
+    historyToggleUndo();
+}
+
+// Legacy case: history save
+TEST(SettingsDemo, historySaveRevert) {
+    historySaveRevert();
+}
+
+// Legacy case: history draft
+TEST(SettingsDemo, historyDraftDirty) {
+    historyDraftDirty();
+}
+
+// Legacy case: history slider
+TEST(SettingsDemo, historySliderGroup) {
+    historySliderGroup();
+}
+
+// Legacy case: history title
+TEST(SettingsDemo, historyTitleNotification) {
+    historyTitleNotification();
+}
+
+// Legacy case: history invalid
+TEST(SettingsDemo, historyInvalidDraft) {
+    historyInvalidDraft();
+}
+
+// Legacy case: history invalid save
+TEST(SettingsDemo, historyInvalidSave) {
+    historyInvalidSave();
+}
+
+// Legacy case: history save name
+TEST(SettingsDemo, historySaveFocusedName) {
+    historySaveFocusedName();
+}
+
+// Legacy case: history revert
+TEST(SettingsDemo, historyRevertIsUndoable) {
+    historyRevertIsUndoable();
+}
+
+// Legacy case: history items
+TEST(SettingsDemo, historyItems) {
+    historyItems();
+}
+
+// Legacy case: history presentation
+TEST(SettingsDemo, historyPresentation) {
+    historyPresentation();
+}
+
+// Legacy case: history limit
+TEST(SettingsDemo, historyLimitAndBranch) {
+    historyLimitAndBranch();
+}
+
+// Legacy case: history field
+TEST(SettingsDemo, historyFieldShortcuts) {
+    historyFieldShortcuts();
+}
+
+// Legacy case: history delete
+TEST(SettingsDemo, historyDeleteRestore) {
+    historyDeleteRestore();
+}
+
+// Legacy case: history repeat
+TEST(SettingsDemo, historyKeyRepeat) {
+    historyKeyRepeat();
+}
+
+// Legacy case: About keyboard scroll
+TEST(SettingsDemo, aboutKeyboardScroll) {
+    aboutKeyboardScroll();
+}
+
+// Legacy case: TD01 failure diagnostic
+TEST(SettingsDemo, td01FailureDiagnostic) {
+    td01FailureDiagnostic();
+}
+
+// Legacy case: About licenses
+TEST(SettingsDemo, aboutLicenses) {
+    aboutLicenses();
+}
+
+// Legacy case: demo text flow
+TEST(SettingsDemo, demoTextFlow) {
+    demoTextFlow();
+}
+
+// Legacy case: About page content
+TEST(SettingsDemo, aboutPageContent) {
+    aboutPageContent();
+}
+
+// Legacy case: About vertical label
+TEST(SettingsDemo, aboutVerticalLabel) {
+    aboutVerticalLabel();
+}
+
+// Legacy case: settings demo
+TEST(SettingsDemo, settingsWalkthrough) {
+    settingsWalkthrough();
+}
+
+// Legacy case: IT01 search count and empty state
+TEST(SettingsDemo, itemSearchCountAndEmptyState) {
+    itemSearchCountAndEmptyState();
+}
+
+// Legacy case: semantic navigation pages
+TEST(SettingsDemo, semanticNavigationPages) {
+    semanticNavigationPages();
+}
+
+// Legacy case: semantic Items dialogs
+TEST(SettingsDemo, semanticItemsAndDialogs) {
+    semanticItemsAndDialogs();
+}
+
+// Legacy case: accent choices pass contrast
+TEST(SettingsDemo, accentChoicesPassContrastEverywhere) {
+    accentChoicesPassContrastEverywhere();
+}
+
+// Legacy case: accent repaints page
+TEST(SettingsDemo, accentChoiceRepaintsThePageInTheChosenColor) {
+    accentChoiceRepaintsThePageInTheChosenColor();
+}
+
+// Legacy case: accent history and reset
+TEST(SettingsDemo, accentIsHistorySavedStateAndReset) {
+    accentIsHistorySavedStateAndReset();
+}
+
+// Legacy case: accent loaded from document
+TEST(SettingsDemo, loadingADocumentAppliesItsAccent) {
+    loadingADocumentAppliesItsAccent();
+}
+
+// Legacy case: accent tab order
+TEST(SettingsDemo, accentFollowsTheExistingAppearanceComponentsInTabOrder) {
+    accentFollowsTheExistingAppearanceComponentsInTabOrder();
+}
+
+// Legacy case: justify-left checkbox
+TEST(SettingsDemo, theJustifyLeftCheckboxSwitchesThePresentationSetting) {
+    theJustifyLeftCheckboxSwitchesThePresentationSetting();
+}
+
+// Legacy case: dark newer components
+TEST(SettingsDemo, darkNewComponentSweep) {
+    darkNewComponentSweep();
+}
+
+// Legacy case: compact newer components
+TEST(SettingsDemo, compactNewComponentLayout) {
+    compactNewComponentLayout();
+}

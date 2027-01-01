@@ -72,11 +72,35 @@ struct Snapshot {
     // MSVC's node-based containers can allocate a sentinel during a move.
     Snapshot(Snapshot&&) noexcept(false) = default;
 };
+// The snapshot lasts for the whole process, so check for font changes first. GetSystemFontSet alone can still
+// miss a font that was installed moments ago.
+HRESULT currentFontSet(IDWriteFactory3* factory, IDWriteFontSet** set) {
+    ComPtr<IDWriteFontCollection1> collection;
+    const HRESULT result=factory->GetSystemFontCollection(FALSE,&collection,TRUE);
+    return FAILED(result)?result:collection->GetFontSet(set);
+}
+std::filesystem::path fontsFolder() {
+    PWSTR folder=nullptr; if(FAILED(SHGetKnownFolderPath(FOLDERID_Fonts,0,nullptr,&folder))) return {};
+    std::filesystem::path path(folder); CoTaskMemFree(folder); return path;
+}
+struct Face { UINT32 index; ComPtr<IDWriteFontFaceReference> ref; detail::FontFile file; };
+std::vector<Face> localFaces(IDWriteFontSet& set) {
+    std::vector<Face> faces;
+    for(UINT32 i=0;i<set.GetFontCount();++i) {
+        ComPtr<IDWriteFontFaceReference> ref; if(FAILED(set.GetFontFaceReference(i,&ref))) continue;
+        auto file=fileOf(ref.Get()); if(file.path.empty()) continue;
+        faces.push_back({i,std::move(ref),std::move(file)});
+    }
+    std::stable_sort(faces.begin(),faces.end(),[folder=fontsFolder()](const Face& a,const Face& b) {
+        return detail::fontFilePrecedes(a.file,b.file,folder);
+    });
+    return faces;
+}
 const Snapshot& snapshot() {
  static const Snapshot value=[] {
-    Snapshot out; ComPtr<IDWriteFactory6> factory; ComPtr<IDWriteFontSet1> set;
-    out.error=DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory6),reinterpret_cast<IUnknown**>(factory.GetAddressOf()));
-    if(SUCCEEDED(out.error)) out.error=factory->GetSystemFontSet(FALSE,&set);
+    Snapshot out; ComPtr<IDWriteFactory3> factory; ComPtr<IDWriteFontSet> set;
+    out.error=DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory3),reinterpret_cast<IUnknown**>(factory.GetAddressOf()));
+    if(SUCCEEDED(out.error)) out.error=currentFontSet(factory.Get(),&set);
     if(FAILED(out.error)) {
 #ifndef NDEBUG
         OutputDebugStringW(L"font.catalog_unavailable\n");
@@ -87,15 +111,13 @@ const Snapshot& snapshot() {
     std::map<std::u16string,int> scores;
     std::map<std::u16string,std::array<int,4>> styledScores;
     std::set<std::u16string> listed;
-    for(UINT32 i=0;i<set->GetFontCount();++i) {
-        ComPtr<IDWriteFontFaceReference> ref; ComPtr<IDWriteLocalizedStrings> names; BOOL exists=FALSE;
-        if(FAILED(set->GetFontFaceReference(i,&ref))) continue;
+    for(const auto& [i,ref,file]:localFaces(*set.Get())) {
+        ComPtr<IDWriteLocalizedStrings> names; BOOL exists=FALSE;
         if(FAILED(set->GetPropertyValues(i,DWRITE_FONT_PROPERTY_ID_TYPOGRAPHIC_FAMILY_NAME,&exists,&names)) || !exists) {
             names.Reset(); exists=FALSE;
             if(FAILED(set->GetPropertyValues(i,DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME,&exists,&names)) || !exists) continue;
         }
         auto key=nameOf(names.Get(),L"en-us",true); if(key.empty()) continue;
-        auto file=fileOf(ref.Get()); if(file.path.empty()) continue;
         out.files.try_emplace(key,file);
         ComPtr<IDWriteFontFace3> dwface;
         if(FAILED(ref->CreateFontFace(&dwface))) continue;
@@ -146,6 +168,16 @@ FontResolution FontCatalog::resolveImpl(const PresentationSettings& settings) co
     return result;
 }
 namespace detail {
+bool fontFilePrecedes(const FontFile& a, const FontFile& b, const std::filesystem::path& fontsFolder) {
+ auto compare=[](const std::filesystem::path& x,const std::filesystem::path& y) {
+    return CompareStringOrdinal(x.c_str(),-1,y.c_str(),-1,TRUE);
+ };
+ const bool aInstalled=compare(a.path.parent_path(),fontsFolder)==CSTR_EQUAL;
+ const bool bInstalled=compare(b.path.parent_path(),fontsFolder)==CSTR_EQUAL;
+ if(aInstalled!=bInstalled) return aInstalled;
+ const int order=compare(a.path,b.path);
+ return order==CSTR_EQUAL?a.faceIndex<b.faceIndex:order==CSTR_LESS_THAN;
+}
 long systemFontCatalogError() { return snapshot().error; }
 FontFile systemStyledFontFile(std::u16string_view family, bool bold, bool italic) {
  const unsigned slot=(bold?1u:0u)|(italic?2u:0u);
@@ -159,8 +191,8 @@ FontFile systemStyledFontFile(std::u16string_view family, bool bold, bool italic
  static const std::map<std::u16string,std::array<std::wstring,4>> names={
     {u"Segoe UI",{L"",L"segoeuib.ttf",L"segoeuii.ttf",L"segoeuiz.ttf"}},{u"Microsoft JhengHei",{L"",L"msjhbd.ttc",L"",L""}}};
  auto found=names.find(std::u16string(family)); if(found==names.end() || found->second[slot].empty()) return {};
- PWSTR folder=nullptr; if(FAILED(SHGetKnownFolderPath(FOLDERID_Fonts,0,nullptr,&folder))) return {};
- std::filesystem::path path(folder); CoTaskMemFree(folder); path/=found->second[slot];
+ auto path=fontsFolder(); if(path.empty()) return {};
+ path/=found->second[slot];
  std::error_code error;
  return std::filesystem::exists(path,error)?FontFile{path,0}:FontFile{};
 }
@@ -173,8 +205,8 @@ FontFile systemFontFile(std::u16string_view family) {
     {u"MingLiU-ExtB",L"mingliub.ttc"},{u"Microsoft YaHei",L"msyh.ttc"},{u"SimSun",L"simsun.ttc"},
     {u"Yu Gothic",L"YuGothR.ttc"},{u"Malgun Gothic",L"malgun.ttf"},{u"Segoe UI Symbol",L"seguisym.ttf"},{u"Segoe UI Emoji",L"seguiemj.ttf"}};
  auto filename=names.find(std::u16string(family)); if(filename==names.end()) return {};
- PWSTR folder=nullptr; if(FAILED(SHGetKnownFolderPath(FOLDERID_Fonts,0,nullptr,&folder))) return {};
- std::filesystem::path path(folder); CoTaskMemFree(folder); path/=filename->second;
+ auto path=fontsFolder(); if(path.empty()) return {};
+ path/=filename->second;
  std::error_code error;
  return std::filesystem::exists(path,error)?FontFile{path,0}:FontFile{};
 }

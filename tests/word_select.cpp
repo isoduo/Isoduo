@@ -1,8 +1,9 @@
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 // #83 word and paragraph selection: double click, triple click, drag by unit, Ctrl+arrow and Ctrl+Backspace/Delete,
 // through the public text handle, the pointer entry the host uses and the semantic layer. Expected ranges are worked
 // out by hand in each case. A fake dictionary breaker with fixed rules stands in for ICU, whose real dictionary is
-// exercised separately with --icu (ctest word_select_icu, skipped without system ICU).
+// exercised separately with --icu (CTest suite word_select_icu, skipped without system ICU).
 #include "check.hpp"
 #include "fake_measure.hpp"
 #include "isoduo/core.hpp"
@@ -55,7 +56,7 @@ struct Field {
         check(bool(handle.setWordSegmentation(mode)), "Choose the segmentation");
     }
     detail::UiState& host() { return detail::access(ui); }
-    Selection selection() { return host().edit("t")->selection; }
+    Selection selection() { return host().editSnapshot("t")->selection; }
     std::u16string text() { return host().text("t"); }
     // The selected range after a double click on the character starting at `offset`.
     TextSpan doubleClicked(unsigned offset) {
@@ -357,7 +358,7 @@ void clicksCountByTimeDistanceAndTarget() {
     auto pressAt = [&](std::uint64_t time, int x, int y, std::string_view id = "t") {
         now = time;
         host.textPointerDown(id, {1, false}, 4, x, y, false);
-        auto s = host.edit(id)->selection;
+        auto s = host.editSnapshot(id)->selection;
         return TextSpan{std::min(s.anchor, s.caret), std::max(s.anchor, s.caret)};
     };
     check(pressAt(0, 10, 10) == TextSpan{1, 1}, "The first press places the caret at the nearest stop");
@@ -374,7 +375,7 @@ void clicksCountByTimeDistanceAndTarget() {
     check(pressAt(1800, 13, 12) == TextSpan{3, 6}, "One pixel vertically is inside it");
     now = 1850;
     host.textPointerDown("u", {1, false}, 4, 13, 12, false);
-    check(host.edit("u")->selection.anchor == 1 && host.edit("u")->selection.caret == 1, "A press on another field starts a new run");
+    check(host.editSnapshot("u")->selection.anchor == 1 && host.editSnapshot("u")->selection.caret == 1, "A press on another field starts a new run");
     // Without a clock there is no multi-click.
     Field plain(u"aa bb cc");
     plain.host().textPointerDown("t", {1, false}, 4, 10, 10, false);
@@ -609,7 +610,7 @@ struct Pointer {
     }
 };
 TextSpan selected(Ui& ui, std::string_view id) {
-    auto s = detail::access(ui).edit(id)->selection;
+    auto s = detail::access(ui).editSnapshot(id)->selection;
     return {std::min(s.anchor, s.caret), std::max(s.anchor, s.caret)};
 }
 
@@ -702,60 +703,162 @@ void ctrlBackspaceOverAStyledWordKeepsTheOtherStylesAndUndoRestoresThem() {
     check(selected(ui, "r") == TextSpan{10, 12} && test::requireValue(handle.richValue()).spans == before, "Ctrl+Shift+Left selects the word before the caret without touching styles");
 }
 
+#ifdef __linux__
+TEST(word_select_icu_unavailable, unavailable_dictionary_selection_and_keyboard_use_per_character) {
+    unavailableDictionarySelectionAndKeyboardUsePerCharacter();
+}
+#endif
+
+TEST(word_select_icu, the_system_dictionary_always_breaks_between_scripts_and_around_punctuation) {
+    if (!icuPresent()) GTEST_SKIP() << "system ICU word breaking is unavailable";
+    theSystemDictionaryAlwaysBreaksBetweenScriptsAndAroundPunctuation();
+}
+
+#ifdef __linux__
+TEST(word_select_icu, the_linux_dictionary_drives_selection_and_keyboard_stops) {
+    if (!icuPresent()) GTEST_SKIP() << "system ICU word breaking is unavailable";
+    theLinuxDictionaryDrivesSelectionAndKeyboardStops();
+}
+
+#endif
+
+TEST(word_select, double_click_selects_the_word_and_the_space_after_it) {
+    doubleClickSelectsTheWordAndTheSpaceAfterIt();
+}
+
+TEST(word_select, punctuation_and_spaces_stand_alone_and_the_end_selects_the_last_word) {
+    punctuationAndSpacesStandAloneAndTheEndSelectsTheLastWord();
+}
+
+TEST(word_select, triple_click_selects_everything_in_a_single_line_field_and_a_paragraph_in_a_multi_line_one) {
+    tripleClickSelectsEverythingInASingleLineFieldAndAParagraphInAMultiLineOne();
+}
+
+TEST(word_select, double_click_in_a_multi_line_field_stays_in_its_paragraph) {
+    doubleClickInAMultiLineFieldStaysInItsParagraph();
+}
+
+TEST(word_select, the_three_segmentations_split_mixed_text_differently_and_switch_at_once) {
+    theThreeSegmentationsSplitMixedTextDifferentlyAndSwitchAtOnce();
+}
+
+TEST(word_select, a_failing_dictionary_falls_back_to_per_character_without_interrupting) {
+    aFailingDictionaryFallsBackToPerCharacterWithoutInterrupting();
+}
+
+#ifdef __linux__
+TEST(word_select, failing_dictionary_selection_and_keyboard_use_per_character) {
+    failingDictionarySelectionAndKeyboardUsePerCharacter();
+}
+
+#endif
+TEST(word_select, read_only_fields_select_but_disabled_ones_do_nothing) {
+    readOnlyFieldsSelectButDisabledOnesDoNothing();
+}
+
+TEST(word_select, composing_refuses_word_selection_like_a_single_click_does) {
+    composingRefusesWordSelectionLikeASingleClickDoes();
+}
+
+TEST(word_select, typed_text_unit_selection_diagnoses_invalid_offsets) {
+    typedTextUnitSelectionDiagnosesInvalidOffsets();
+}
+
+TEST(word_select, typed_text_unit_queries_diagnose_invalid_offsets) {
+    typedTextUnitQueriesDiagnoseInvalidOffsets();
+}
+
+TEST(word_select, keyboard_moves_by_the_same_word_stops) {
+    keyboardMovesByTheSameWordStops();
+}
+
+TEST(word_select, a_line_feed_is_a_stop_in_a_multi_line_field) {
+    aLineFeedIsAStopInAMultiLineField();
+}
+
+TEST(word_select, ctrl_backspace_and_delete_remove_exactly_up_to_the_stop) {
+    ctrlBackspaceAndDeleteRemoveExactlyUpToTheStop();
+}
+
+TEST(word_select, read_only_and_disabled_fields_keep_their_text_under_ctrl_backspace) {
+    readOnlyAndDisabledFieldsKeepTheirTextUnderCtrlBackspace();
+}
+
+TEST(word_select, dragging_after_a_double_click_grows_by_words_and_keeps_the_first_word) {
+    draggingAfterADoubleClickGrowsByWordsAndKeepsTheFirstWord();
+}
+
+TEST(word_select, dragging_after_a_triple_click_grows_by_paragraphs) {
+    draggingAfterATripleClickGrowsByParagraphs();
+}
+
+TEST(word_select, a_selection_change_ends_the_unit_drag) {
+    aSelectionChangeEndsTheUnitDrag();
+}
+
+TEST(word_select, dragging_a_unit_waits_for_the_input_method) {
+    draggingAUnitWaitsForTheInputMethod();
+}
+
+TEST(word_select, a_new_segmentation_or_the_same_selection_ends_the_unit_drag) {
+    aNewSegmentationOrTheSameSelectionEndsTheUnitDrag();
+}
+
+TEST(word_select, clicks_count_by_time_distance_and_target) {
+    clicksCountByTimeDistanceAndTarget();
+}
+
+TEST(word_select, uia_units_are_the_double_click_words_and_paragraphs_in_every_mode) {
+    uiaUnitsAreTheDoubleClickWordsAndParagraphsInEveryMode();
+}
+
+TEST(word_select, the_semantic_layer_reads_selects_and_queries_like_the_typed_handle) {
+    theSemanticLayerReadsSelectsAndQueriesLikeTheTypedHandle();
+}
+
+TEST(word_select, the_semantic_layer_reports_a_dictionary_fallback_and_the_same_admission) {
+    theSemanticLayerReportsADictionaryFallbackAndTheSameAdmission();
+}
+
+TEST(word_select, the_semantic_layer_announces_a_segmentation_change) {
+    theSemanticLayerAnnouncesASegmentationChange();
+}
+
+TEST(word_select, double_click_on_a_centered_line_selects_the_word_under_the_pointer) {
+    doubleClickOnACenteredLineSelectsTheWordUnderThePointer();
+}
+
+TEST(word_select, rich_text_words_select_through_the_styled_runs_and_keep_the_styles) {
+    richTextWordsSelectThroughTheStyledRunsAndKeepTheStyles();
+}
+
+TEST(word_select, ctrl_backspace_over_a_styled_word_keeps_the_other_styles_and_undo_restores_them) {
+    ctrlBackspaceOverAStyledWordKeepsTheOtherStylesAndUndoRestoresThem();
+}
+
 int main(int argc, char** argv) {
-#ifdef __linux__
-    if (argc > 1 && std::strcmp(argv[1], "--icu-unavailable") == 0) {
-        static const test::Case unavailableCases[] = {
-            {"unavailable_dictionary_selection_and_keyboard_use_per_character", unavailableDictionarySelectionAndKeyboardUsePerCharacter},
-        };
-        return test::run("word_select_icu_unavailable", unavailableCases);
-    }
-#endif
     const bool requireIcu = argc > 1 && std::strcmp(argv[1], "--require-icu") == 0;
-    if (requireIcu || (argc > 1 && std::strcmp(argv[1], "--icu") == 0)) {
-        if (!icuPresent()) {
-            std::cout << (requireIcu ? "FAIL" : "SKIPPED") << ": system ICU word breaking is unavailable\n";
-            return requireIcu ? 1 : 77;
-        }
-        static const test::Case icuCases[] = {
-            {"the_system_dictionary_always_breaks_between_scripts_and_around_punctuation", theSystemDictionaryAlwaysBreaksBetweenScriptsAndAroundPunctuation},
+    const bool onlyIcu = requireIcu || (argc > 1 && std::strcmp(argv[1], "--icu") == 0);
 #ifdef __linux__
-            {"the_linux_dictionary_drives_selection_and_keyboard_stops", theLinuxDictionaryDrivesSelectionAndKeyboardStops},
+    const bool onlyUnavailable = argc > 1 && std::strcmp(argv[1], "--icu-unavailable") == 0;
+#else
+    const bool onlyUnavailable = false;
 #endif
-        };
-        return test::run("word_select_icu", icuCases);
+    if (onlyIcu && !icuPresent()) {
+        std::cout << (requireIcu ? "FAIL" : "SKIPPED") << ": system ICU word breaking is unavailable\n";
+        return requireIcu ? 1 : 77;
     }
-    static const test::Case cases[] = {
-        {"double_click_selects_the_word_and_the_space_after_it", doubleClickSelectsTheWordAndTheSpaceAfterIt},
-        {"punctuation_and_spaces_stand_alone_and_the_end_selects_the_last_word", punctuationAndSpacesStandAloneAndTheEndSelectsTheLastWord},
-        {"triple_click_selects_everything_in_a_single_line_field_and_a_paragraph_in_a_multi_line_one", tripleClickSelectsEverythingInASingleLineFieldAndAParagraphInAMultiLineOne},
-        {"double_click_in_a_multi_line_field_stays_in_its_paragraph", doubleClickInAMultiLineFieldStaysInItsParagraph},
-        {"the_three_segmentations_split_mixed_text_differently_and_switch_at_once", theThreeSegmentationsSplitMixedTextDifferentlyAndSwitchAtOnce},
-        {"a_failing_dictionary_falls_back_to_per_character_without_interrupting", aFailingDictionaryFallsBackToPerCharacterWithoutInterrupting},
+    testing::InitGoogleTest(&argc, argv);
+    if (onlyIcu || onlyUnavailable) {
+        auto filter = GTEST_FLAG_GET(filter);
+        filter += filter.find('-') == std::string::npos ? "-" : ":";
+        filter += onlyIcu ? "word_select.*:word_select_icu_unavailable.*" : "word_select.*:word_select_icu.*";
+        GTEST_FLAG_SET(filter, filter);
+    }
 #ifdef __linux__
-        {"failing_dictionary_selection_and_keyboard_use_per_character", failingDictionarySelectionAndKeyboardUsePerCharacter},
+    // The unavailable case needs the stub library its CTest entry puts in the path: a plain run leaves it out.
+    else if (GTEST_FLAG_GET(filter) == "*" && !GTEST_FLAG_GET(list_tests))
+        GTEST_FLAG_SET(filter, "*-word_select_icu_unavailable.*");
 #endif
-        {"read_only_fields_select_but_disabled_ones_do_nothing", readOnlyFieldsSelectButDisabledOnesDoNothing},
-        {"composing_refuses_word_selection_like_a_single_click_does", composingRefusesWordSelectionLikeASingleClickDoes},
-        {"typed text unit selection diagnoses invalid offsets", typedTextUnitSelectionDiagnosesInvalidOffsets},
-        {"typed text unit queries diagnose invalid offsets", typedTextUnitQueriesDiagnoseInvalidOffsets},
-        {"keyboard_moves_by_the_same_word_stops", keyboardMovesByTheSameWordStops},
-        {"a_line_feed_is_a_stop_in_a_multi_line_field", aLineFeedIsAStopInAMultiLineField},
-        {"ctrl_backspace_and_delete_remove_exactly_up_to_the_stop", ctrlBackspaceAndDeleteRemoveExactlyUpToTheStop},
-        {"read_only_and_disabled_fields_keep_their_text_under_ctrl_backspace", readOnlyAndDisabledFieldsKeepTheirTextUnderCtrlBackspace},
-        {"dragging_after_a_double_click_grows_by_words_and_keeps_the_first_word", draggingAfterADoubleClickGrowsByWordsAndKeepsTheFirstWord},
-        {"dragging_after_a_triple_click_grows_by_paragraphs", draggingAfterATripleClickGrowsByParagraphs},
-        {"a_selection_change_ends_the_unit_drag", aSelectionChangeEndsTheUnitDrag},
-        {"dragging_a_unit_waits_for_the_input_method", draggingAUnitWaitsForTheInputMethod},
-        {"a_new_segmentation_or_the_same_selection_ends_the_unit_drag", aNewSegmentationOrTheSameSelectionEndsTheUnitDrag},
-        {"clicks_count_by_time_distance_and_target", clicksCountByTimeDistanceAndTarget},
-        {"uia_units_are_the_double_click_words_and_paragraphs_in_every_mode", uiaUnitsAreTheDoubleClickWordsAndParagraphsInEveryMode},
-        {"the_semantic_layer_reads_selects_and_queries_like_the_typed_handle", theSemanticLayerReadsSelectsAndQueriesLikeTheTypedHandle},
-        {"the_semantic_layer_reports_a_dictionary_fallback_and_the_same_admission", theSemanticLayerReportsADictionaryFallbackAndTheSameAdmission},
-        {"the_semantic_layer_announces_a_segmentation_change", theSemanticLayerAnnouncesASegmentationChange},
-        {"double_click_on_a_centered_line_selects_the_word_under_the_pointer", doubleClickOnACenteredLineSelectsTheWordUnderThePointer},
-        {"rich_text_words_select_through_the_styled_runs_and_keep_the_styles", richTextWordsSelectThroughTheStyledRunsAndKeepTheStyles},
-        {"ctrl_backspace_over_a_styled_word_keeps_the_other_styles_and_undo_restores_them", ctrlBackspaceOverAStyledWordKeepsTheOtherStylesAndUndoRestoresThem},
-    };
-    return test::run("word_select", cases);
+    return RUN_ALL_TESTS();
 }

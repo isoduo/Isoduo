@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Component outlines (#86): which palette color draws the edge that identifies a component.
 // One generic driver walks every component kind x appearance x theme variant and asserts the paint
 // seam (ComponentPaint) colors; the expectations are a table of the ticket's rules, not a re-run of the code.
@@ -233,16 +234,34 @@ void anOverrideOfOutlineReachesThePaintedEdges() {
     check(!test::requireValue(webAppearance().palette()).outline.r || test::requireValue(webAppearance().palette()).outline != custom, "built-in value is untouched");
 }
 }
-int main() {
-    static const test::Case cases[] = {
-        {"enabled_components_draw_outline_where_the_edge_identifies_them", enabledComponentsDrawOutlineWhereTheEdgeIdentifiesThem},
-        {"disabled_components_draw_the_light_border_instead_of_the_outline", disabledComponentsDrawTheLightBorderInsteadOfTheOutline},
-        {"focus_and_error_edges_keep_their_colors", focusAndErrorEdgesKeepTheirColors},
-        {"focused_checkbox_radio_and_slider_keep_the_outline", focusedCheckboxRadioAndSliderKeepTheOutline},
-        {"aligned_fields_follow_the_focus_indicator_rule", alignedFieldsFollowTheFocusIndicatorRule},
-        {"radio_with_every_option_disabled_draws_the_light_border", radioWithEveryOptionDisabledDrawsTheLightBorder},
-        {"progress_track_follows_whether_a_value_is_shown", progressTrackFollowsWhetherAValueIsShown},
-        {"an_override_of_outline_reaches_the_painted_edges", anOverrideOfOutlineReachesThePaintedEdges},
-    };
-    return test::run("outline", cases);
+TEST(outline, enabled_components_draw_outline_where_the_edge_identifies_them) {
+    enabledComponentsDrawOutlineWhereTheEdgeIdentifiesThem();
+}
+
+TEST(outline, disabled_components_draw_the_light_border_instead_of_the_outline) {
+    disabledComponentsDrawTheLightBorderInsteadOfTheOutline();
+}
+
+TEST(outline, focus_and_error_edges_keep_their_colors) {
+    focusAndErrorEdgesKeepTheirColors();
+}
+
+TEST(outline, focused_checkbox_radio_and_slider_keep_the_outline) {
+    focusedCheckboxRadioAndSliderKeepTheOutline();
+}
+
+TEST(outline, aligned_fields_follow_the_focus_indicator_rule) {
+    alignedFieldsFollowTheFocusIndicatorRule();
+}
+
+TEST(outline, radio_with_every_option_disabled_draws_the_light_border) {
+    radioWithEveryOptionDisabledDrawsTheLightBorder();
+}
+
+TEST(outline, progress_track_follows_whether_a_value_is_shown) {
+    progressTrackFollowsWhetherAValueIsShown();
+}
+
+TEST(outline, an_override_of_outline_reaches_the_painted_edges) {
+    anOverrideOfOutlineReachesThePaintedEdges();
 }

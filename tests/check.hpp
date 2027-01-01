@@ -1,11 +1,12 @@
 #pragma once
-// Minimal case runner shared by the behavior suites; no third-party test framework.
+// Query and assertion helpers shared by behavior suites and standalone verifiers.
 #include "isoduo/layout.hpp"
 #include <exception>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace test {
@@ -24,21 +25,12 @@ inline const isoduo::Placement* hitAt(const isoduo::Frame& frame, int x, int y) 
     return hit.status == isoduo::Status::notFound ? nullptr : requireValue(std::move(hit));
 }
 
-inline std::function<void()> ignoreNotifications(std::function<void()>) { return [] {}; }
-inline int checks = 0;
-inline void check(bool condition, const char* expectation) {
-    ++checks;
-    if (!condition) throw std::runtime_error(expectation);
+// A test program with its own main lists its cases for the case inventory without running its setup.
+inline bool listsCasesOnly(int argc, char** argv) {
+    return argc == 2 && std::string_view(argv[1]) == "--gtest_list_tests";
 }
-struct Case { const char* name; void (*body)(); };
-template <std::size_t N>
-int run(const char* suite, const Case (&cases)[N]) {
-    int failures = 0;
-    for (const auto& c : cases) {
-        try { c.body(); std::cout << "PASS " << c.name << '\n'; }
-        catch (const std::exception& e) { ++failures; std::cout << "FAIL " << c.name << ": " << e.what() << '\n'; }
-    }
-    std::cout << suite << ": " << N - failures << '/' << N << " cases, " << checks << " checks\n";
-    return failures ? 1 : 0;
+inline std::function<void()> ignoreNotifications(std::function<void()>) { return [] {}; }
+inline void check(bool condition, const char* expectation) {
+    if (!condition) throw std::runtime_error(expectation);
 }
 }

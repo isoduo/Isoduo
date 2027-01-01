@@ -22,16 +22,24 @@ template HandleRef::HandleRef(const TextFieldHandle&);
 
 // The foundation's side of every call: a friend of UiState, so the free functions below need no friendship of their own.
 struct ComponentCalls {
+    static Result invokeButton(const HandleRef& handle) {
+        return UiState::operateRef(handle, true, true, [&] {
+            const ComponentIdentity identity(handle.id_, handle.lifetime_);
+            return handle.ui_->runButtonInvocation(identity, CallChannel::typed);
+        }, componentGone, "ButtonHandle::invoke", false);
+    }
     static Result execute(const HandleRef& handle, ErasedOperation operation, std::u16string_view gone) {
         return UiState::operateRef(handle, true, true, [&]() -> Result {
-            return handle.ui_->runOperation(handle.id_, CallChannel::typed,
+            const ComponentIdentity identity(handle.id_, handle.lifetime_);
+            return handle.ui_->runOperation(identity, CallChannel::typed,
                                            Operation{operation.name, operation.validate, operation.apply});
         }, gone, operation.name, false);
     }
     static Result executeDeclaredRead(const HandleRef& handle, ErasedOperation operation) {
         const auto name = operation.name;
         return UiState::operateRef(handle, true, false, [&]() -> Result {
-            return handle.ui_->runOperation(handle.id_, CallChannel::typed,
+            const ComponentIdentity identity(handle.id_, handle.lifetime_);
+            return handle.ui_->runOperation(identity, CallChannel::typed,
                                            Operation{operation.name, operation.validate, operation.apply});
         }, componentGone, name, false);
     }
@@ -55,20 +63,33 @@ struct ComponentCalls {
             const auto& id = handle.id_;
             // The initial value is read before the semantic capture, and only for a source that is otherwise admitted.
             if (auto access = ui.configurationAccess(id); !access) return access;
+            const auto identity = ui.identityOf(*ui.find(id));
             if (source.read && source.subscribe) {
-                const auto installed = ui.fieldAt<SliderHandle>(id).source.read.hold();
+                std::shared_ptr<const void> installed;
+                if (auto access = ui.componentAdmission(identity); !access) return access;
+                if (auto access = ui.inspectOriginalInstance(identity, Policy::initialReadSite, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        installed = detail::fieldAt<SliderHandle>(instance).source.installation();
+                        return {};
+                    }); !access) return access;
                 const auto initial = ui.readSource(source.read, Policy::initialReadSite);
                 if (!initial) return {Status::failed, u"Source read failed"};
                 // Read is application code: it may have removed the component.
-                if (handle.lifetime_.expired()) return {Status::notFound, std::u16string(componentGone)};
                 if (auto access = ui.configurationAccess(id); !access) return access;
-                const auto refusal = ui.fieldAt<SliderHandle>(id).policy.refusal(*initial);
+                std::u16string_view refusal;
+                bool stillCurrent = false;
+                if (auto access = ui.componentAdmission(identity); !access) return access;
+                if (auto access = ui.inspectOriginalInstance(identity, Policy::initialReadSite, [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        const auto& field = detail::fieldAt<SliderHandle>(instance);
+                        refusal = field.policy.refusal(*initial);
+                        stillCurrent = field.source.installation() == installed;
+                        return {};
+                    }); !access) return access;
                 if (!refusal.empty()) return ui.rejectUsage(Policy::sourceConnection, std::u16string(refusal), id);
                 // A source connected during the read stays, as it does when the read after installing connects one
                 // (FieldConnection::sourceChanged): this call succeeds and leaves nothing to subscribe for.
-                if (ui.fieldAt<SliderHandle>(id).source.read.hold() != installed) return {};
+                if (!stillCurrent) return {};
             }
-            return ui.runOperation(id, CallChannel::typed, sourceOperation<SliderHandle>(source));
+            return ui.runOperation(identity, CallChannel::typed, sourceOperation<SliderHandle>(source));
         }, componentGone, Policy::sourceConnection, false);
     }
     static Query<ComponentHandle> add(UiState* state, ComponentKind kind, ComponentConfig config, std::string_view operation,
@@ -95,6 +116,8 @@ struct ComponentCalls {
         return {Status::ok, {}, std::move(*handle)};
     }
 };
+Result invokeButton(const ButtonHandle& handle) { return ComponentCalls::invokeButton(handle); }
+
 Result execute(const HandleRef& handle, ErasedOperation operation, std::u16string_view gone) {
     return ComponentCalls::execute(handle, std::move(operation), gone);
 }

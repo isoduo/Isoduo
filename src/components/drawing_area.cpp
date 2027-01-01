@@ -7,18 +7,16 @@
 
 namespace isoduo {
 namespace detail {
-void DrawingAreaState::retain(std::shared_ptr<std::vector<DrawingCommand>>& commands, Rect bounds,
-                              StepRef<DrawingTextLayout(const DrawingCommand&)> layoutText) {
-    content.commands = std::move(*commands);
-    commands.reset();
+std::vector<DrawingPrimitive> DrawingAreaState::flatten(const std::vector<DrawingCommand>& commands, Rect bounds,
+        float pixelScale, StepRef<DrawingTextLayout(const DrawingCommand&)> layoutText) {
+    std::vector<DrawingPrimitive> primitives;
     // Preserve the original corners when a rounded shape extends beyond the clip.
     // Leave integer headroom for edge differences and translation into client coordinates.
-    const float pixelScale = scale;
     auto edge = [pixelScale](double dip) {
         constexpr double limit = std::numeric_limits<int>::max() / 4;
         return static_cast<int>(std::clamp(std::round(dip * pixelScale), -limit, limit));
     };
-    auto flatten = [&](auto& visit, const std::vector<DrawingCommand>& list, Rect clip) -> void {
+    auto visitCommands = [&](auto& visit, const std::vector<DrawingCommand>& list, Rect clip) -> void {
         for (const auto& command : list) {
             auto r = command.rect;
             int left = edge(r.x), top = edge(r.y);
@@ -38,7 +36,8 @@ void DrawingAreaState::retain(std::shared_ptr<std::vector<DrawingCommand>>& comm
             }
         }
     };
-    flatten(flatten, content.commands, {0, 0, bounds.w, bounds.h});
+    visitCommands(visitCommands, commands, {0, 0, bounds.w, bounds.h});
+    return primitives;
 }
 
 template <> struct TypeModule<DrawingAreaHandle> {
@@ -50,34 +49,38 @@ template <> struct TypeModule<DrawingAreaHandle> {
             [readOnly](const ComponentRead& c, const UsageError&) { return c.configurationAccess(readOnly); },
             std::move(apply)};
     }
-    static State& state(ComponentWrite& c) {
-        auto* area = c.state<State>();
-        if (!area) throw std::logic_error("Component has no drawing area state");
-        return *area;
+    template<class Local>
+    static Result inspect(const ComponentRead& c, std::string_view site, Local&& local) {
+        return inspectState<State>(c, site, "Component has no drawing area state", local);
     }
-    static const State& state(const ComponentRead& c) {
-        const auto* area = c.state<State>();
-        if (!area) throw std::logic_error("Component has no drawing area state");
-        return *area;
+    template<class Local>
+    static Result update(ComponentWrite& c, std::string_view site, Local&& local) {
+        return updateState<State>(c, site, "Component has no drawing area state", local);
     }
-    static auto onDraw(std::function<Result(const DrawingEnvironment&)>& draw) {
+    static auto onDraw(State::Draw& draw) {
         return configured("DrawingAreaHandle::onDraw", false, [&draw](ComponentWrite& c) -> Result {
-            auto& area = state(c);
-            area.draw = std::move(draw);
-            if (area.draw) area.content.pending = true;
-            else {
-                area.content = {};
-                area.primitives.clear();
-            }
+            auto replacement = shareForReplacement(std::move(draw));
+            std::shared_ptr<State::Draw> displaced;
+            if (auto result = update(c, "DrawingAreaHandle::onDraw", [&](State& area) {
+                displaced = std::exchange(area.draw.get(), std::move(replacement));
+                if (area.draw) area.content.pending = true;
+                else {
+                    area.content = {};
+                    area.primitives.reset();
+                }
+            }); !result) return result;
             c.invalidate();
             return {};
         });
     }
-    static auto onFrame(std::function<Result(const FrameInfo&)>& callback) {
+    static auto onFrame(State::Frame& callback) {
         return configured("DrawingAreaHandle::onFrame", false, [&callback](ComponentWrite& c) -> Result {
-            auto& area = state(c);
-            area.frame = callback ? std::make_shared<std::function<Result(const FrameInfo&)>>(std::move(callback)) : nullptr;
-            if (!area.frame) area.admitted = area.request = 0;
+            auto replacement = shareForReplacement(std::move(callback));
+            std::shared_ptr<State::Frame> displaced;
+            if (auto result = update(c, "DrawingAreaHandle::onFrame", [&](State& area) {
+                displaced = std::exchange(area.frame.get(), std::move(replacement));
+                if (!area.frame) area.admitted = area.request = 0;
+            }); !result) return result;
             c.scheduleFrames();
             return {};
         });
@@ -86,50 +89,65 @@ template <> struct TypeModule<DrawingAreaHandle> {
         return Operation{"DrawingAreaHandle::requestFrame",
             [](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.configurationAccess(true); !access) return access;
-                if (!state(c).frame) return usage(u"No frame callback registered");
-                return {};
+                bool registered = false;
+                if (auto result = inspect(c, "DrawingAreaHandle::requestFrame", [&](const State& area) -> Result {
+                    registered = bool(area.frame);
+                    return {};
+                }); !result) return result;
+                return registered ? Result{} : usage(u"No frame callback registered");
             },
             [](ComponentWrite& c) -> Result {
-                auto& area = state(c);
-                if (!area.request) {
+                bool accepted = false;
+                if (auto result = update(c, "DrawingAreaHandle::requestFrame", [&](State& area) {
+                    if (area.request) return;
                     area.request = c.nextFrameRequest();
-                    c.scheduleFrames();
-                }
+                    accepted = true;
+                }); !result) return result;
+                if (accepted) c.scheduleFrames();
                 return {};
             }};
     }
     static auto cancelFrame() {
         return configured("DrawingAreaHandle::cancelFrame", true, [](ComponentWrite& c) -> Result {
-            auto& area = state(c);
-            area.admitted = area.request = 0;
+            if (auto result = update(c, "DrawingAreaHandle::cancelFrame", [](State& area) {
+                area.admitted = area.request = 0;
+            }); !result) return result;
             c.scheduleFrames();
             return {};
         });
     }
     static auto requestRedraw() {
         return configured("DrawingAreaHandle::requestRedraw", true, [](ComponentWrite& c) -> Result {
-            auto& area = state(c);
-            if (area.draw && !area.content.pending) {
+            bool invalidate = false;
+            if (auto result = update(c, "DrawingAreaHandle::requestRedraw", [&](State& area) {
+                if (!area.draw || area.content.pending) return;
                 area.content.pending = true;
-                c.invalidate();
-            }
+                invalidate = true;
+            }); !result) return result;
+            if (invalidate) c.invalidate();
             return {};
         });
     }
     static auto enable(bool enabled) {
         return configured("DrawingAreaHandle::enable", false, [enabled](ComponentWrite& c) -> Result {
-            if (c.component().enabled != enabled) {
-                c.enable(enabled);
-                auto& area = state(c);
+            if (c.enabled() == enabled) return {};
+            c.enable(enabled);
+            auto repaint = update(c, "DrawingAreaHandle::enable", [](State& area) {
                 area.content.pending = bool(area.draw);
-                c.invalidate();
-            }
-            return {};
+            });
+            if (repaint) c.invalidate();
+            // The enable completed before reentry, even if the original area no longer needs a repaint.
+            return repaint.status == Status::notFound ? Result{} : repaint;
         });
     }
     static Query<DrawingContent> content(const ComponentRead& c) {
         if (auto r = c.configurationAccess(true); !r) return {r.status, r.message, {}};
-        return {Status::ok, {}, state(c).content};
+        DrawingContent content;
+        if (auto result = inspect(c, "DrawingAreaHandle::content", [&](const State& area) -> Result {
+            content = area.content;
+            return {};
+        }); !result) return {result.status, std::move(result.message), {}};
+        return {Status::ok, {}, std::move(content)};
     }
     // The fields of ComponentConfig a drawing area has no use for.
     static Result supported(const ComponentConfig& component) {
@@ -167,13 +185,17 @@ public:
         c.placement.bounds = {0, 0, c.width, c.drawingHeight};
     }
     void paint(ComponentPaint& c) const override {
-        const auto& area = Module::state(c.read());
+        std::shared_ptr<const std::vector<DrawingPrimitive>> primitives;
+        if (!Module::inspect(c.read(), "DrawingArea::paint", [&](const Module::State& area) -> Result {
+            primitives = area.primitives;
+            return {};
+        }) || !primitives) return;
         auto translate = [&](Rect rect) {
             rect.x += c.placement.bounds.x;
             rect.y += c.placement.bounds.y;
             return rect;
         };
-        for (const auto& primitive : area.primitives) {
+        for (const auto& primitive : *primitives) {
             const auto rect = translate(primitive.clip);
             c.clip(rect);
             if (primitive.text) {

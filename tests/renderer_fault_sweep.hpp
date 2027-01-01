@@ -10,8 +10,10 @@
 #include "utf.hpp"
 #include <glcorearb.h>
 #include <vulkan/vulkan_core.h>
+#include <chrono>
 #include <cstdlib>
 #include <initializer_list>
+#include <thread>
 #include <tuple>
 
 namespace test::rendererFaultSweep {
@@ -348,7 +350,8 @@ inline void frame(DesktopConfig config, const FrameFault& fault, bool handled) {
 enum class PaintInjection { atCreate, beforeRun, afterFirstPaint };
 
 inline void paints(DesktopConfig config, const Inject& inject, const VerifyPaint& verify,
-                   PaintInjection when = PaintInjection::atCreate) {
+                   PaintInjection when = PaintInjection::atCreate,
+                   const std::function<void(Desktop&)>& afterInjection = {}) {
     Fixture fixture;
     if (when == PaintInjection::atCreate) inject(fixture.hooks);
     int callbacks = 0, painted = 0;
@@ -365,15 +368,24 @@ inline void paints(DesktopConfig config, const Inject& inject, const VerifyPaint
         inject(fixture.hooks);
     Result posted{Status::failed, {}}, closed{Status::failed, {}};
     Result warmup{Status::ok, {}};
+    int warmupPaints = 1;
+#ifndef _WIN32
+    // A Wayland compositor can configure the tiled size after the first
+    // buffer maps. Complete that paint before targeting a current swapchain.
+    if (desktop.nativeWindow()->backend == DesktopBackendKind::wayland) warmupPaints = 2;
+#endif
     observePaint(desktop, [&] {
         ++painted;
-        if (when == PaintInjection::afterFirstPaint && painted == 1) {
-            inject(fixture.hooks);
-            warmup = fixture.label.setWritingMode(WritingMode::vertical);
+        if (when == PaintInjection::afterFirstPaint && painted <= warmupPaints) {
+            if (painted == warmupPaints) {
+                inject(fixture.hooks);
+                if (afterInjection) afterInjection(desktop);
+            }
+            warmup = fixture.label.setWritingMode(painted == 1 ? WritingMode::vertical : WritingMode::horizontal);
             if (!warmup) desktop.close();
             return;
         }
-        const int finalPaint = when == PaintInjection::afterFirstPaint ? 2 : 1;
+        const int finalPaint = when == PaintInjection::afterFirstPaint ? warmupPaints + 1 : 1;
         if (painted == finalPaint) closeAfterPostedWork(desktop, posted, closed);
     });
     const auto result = runDesktop(desktop);
@@ -387,6 +399,7 @@ struct Sweep {
     int failed = 0;
     template<class Action>
     void row(const char* name, const char* entryPoint, Action action) {
+        std::cout << "RUN " << name << " / " << entryPoint << std::endl;
         try {
             action();
             ++passed;
@@ -691,15 +704,37 @@ inline void vulkan(Sweep& sweep, DesktopConfig config, const RendererCapabilitie
             check(hooks.compositeAlphaMask != 0, "An allocated swapchain replaces the deferred one");
         });
     });
+    const Inject zeroExtentAfterOutOfDate = [](auto& hooks) {
+        hooks.acquireResultAtFrame = {hooks.vulkanDrawAttempts + 1, VK_ERROR_OUT_OF_DATE_KHR};
+        hooks.zeroSurfaceExtentOnce = true;
+    };
+    const VerifyPaint consumedByThePaintPath = [](const auto&, const auto&, const auto& hooks) {
+        check(hooks.acquireResultAtFrame.frame == 0 && !hooks.zeroSurfaceExtentOnce,
+              "The out-of-date swapchain encounters zero extent on the paint path");
+    };
     sweep.row("zeroSurfaceExtentOnce", "run / paint / post / close", [&] {
-        paints(config, [](auto& hooks) {
-            hooks.acquireResultAtFrame = {hooks.vulkanDrawAttempts + 1, VK_ERROR_OUT_OF_DATE_KHR};
-            hooks.zeroSurfaceExtentOnce = true;
-        }, [](const auto&, const auto&, const auto& hooks) {
-            check(hooks.acquireResultAtFrame.frame == 0 && !hooks.zeroSurfaceExtentOnce,
-                  "The out-of-date swapchain encounters zero extent on the paint path");
-        }, PaintInjection::afterFirstPaint);
+        paints(config, zeroExtentAfterOutOfDate, consumedByThePaintPath, PaintInjection::afterFirstPaint);
     });
+#ifndef _WIN32
+    if (config.backend == DesktopBackendKind::x11)
+        sweep.row("zeroSurfaceExtentOnce after a resize", "run / paint / post / close", [&] {
+            paints(config, zeroExtentAfterOutOfDate, consumedByThePaintPath, PaintInjection::afterFirstPaint,
+                   [](Desktop& desktop) {
+                const auto window = *desktop.nativeWindow();
+                auto* display = static_cast<Display*>(window.display);
+                XResizeWindow(display, window.windowId, 451, 319);
+                // A window manager applies the size later. Put its notice first so that the next draw sees it.
+                XEvent event{};
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (!XCheckTypedWindowEvent(display, window.windowId, ConfigureNotify, &event) ||
+                       event.xconfigure.width != 451) {
+                    check(std::chrono::steady_clock::now() < deadline, "The X server reports the resize");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                XPutBackEvent(display, &event);
+            });
+        });
+#endif
     auto hasDiagnostic = [](const auto& events, std::string_view code) {
         return std::any_of(events.begin(), events.end(), [&](const auto& event) { return event.code == code; });
     };
@@ -774,7 +809,10 @@ inline int run(DesktopConfig config) {
 #ifdef _WIN32
         config.backend = DesktopBackendKind::windows;
 #else
-        config.backend = baseline.desktop->nativeWindow()->backend;
+        const auto* window = baseline.desktop->nativeWindow();
+        check(window && (!config.backend || window->backend == *config.backend),
+              "Desktop uses the requested native window backend");
+        config.backend = window->backend;
 #endif
         check(capabilities.renderBackend == config.renderBackend, "Desktop uses the requested backend");
         std::cout << utf8FromUtf16(capabilities.renderer) << " / " << utf8FromUtf16(capabilities.vendor) << " / "

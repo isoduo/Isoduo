@@ -42,13 +42,15 @@ public:
     void closePopup();
 
     // Input method.
-    const EditSession* edit(std::string_view id) const;
+    std::optional<EditSession> edit(std::string_view id) const;
     Result compositionUpdate(std::u16string preedit, unsigned caret);
     Result compositionCommit(std::u16string_view text, unsigned before = 0, unsigned after = 0);
     Result compositionCancel();
 
     // Focus and component lookups.
     const Id& focused() const;
+    std::uint64_t focusRevision() const;
+    std::uint64_t textSession() const;
     const Component* find(std::string_view id) const;
     ComponentHandle layoutHandle(std::string_view id);
     bool retiredComponent(const ComponentHandle& handle) const;
@@ -59,7 +61,8 @@ public:
     std::optional<std::uint64_t> tooltipDeadline() const;
     void refreshTooltips();
     bool animationRunning() const;
-    bool framesReady() const;
+    void setWindowHidden(bool hidden);
+    bool rendererFailed() const;
     bool hasFrameRequests() const;
     void finishAnimations();
 
@@ -67,6 +70,12 @@ public:
     std::optional<layout::Node> callPage(const std::function<layout::Node()>& page);
 
 private:
+    friend class HostSession;
+    void withFrameTime(std::optional<std::chrono::steady_clock::time_point> time,
+                       const std::function<void(std::chrono::steady_clock::time_point)>& prepare);
+    void dispatchFrames();
+    bool framesReady() const;
+
     UiState& ui_;
 };
 }

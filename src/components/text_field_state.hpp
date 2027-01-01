@@ -44,6 +44,9 @@ struct TextFieldState : FieldConnection<std::u16string, TextFieldHandle, TextFie
         const auto* instance = c.state<Instance>();
         return instance ? &instance->connection : nullptr;
     }
+    // The state of a component known to be a text field.
+    static TextFieldState& at(ComponentWrite::Instance c) { return c.require<Instance>().connection; }
+    static const TextFieldState& at(ComponentRead::Instance c) { return c.require<Instance>().connection; }
     // What a drag grows the selection by.
     enum class Unit { character, word, paragraph };
 private:
@@ -184,26 +187,6 @@ public:
         else origin_ = std::get<Change<TextFieldHandle>>(written).value;
     }
 
-    // Prepare the change before the application call. Only an accepted write advances the origin.
-    template <class Submit>
-    Result submit(TextFieldHandle handle, const TextFieldWrite& write, Submit submitWrite) {
-        auto change = Change<TextFieldHandle>{std::move(handle), session_.text, origin_};
-        const auto* richWrite = std::get_if<RichTextWrite>(&write.callback);
-        std::optional<Change<TextFieldHandle, RichText>> richChange;
-        if (richWrite) {
-            richChange.emplace(Change<TextFieldHandle, RichText>{
-                std::move(change.field), RichText{std::move(change.value), spans_},
-                RichText{std::move(change.origin), originSpans_}});
-        }
-        const auto* plainWrite = std::get_if<PlainTextWrite>(&write.callback);
-        auto invokeWrite = [&] { return richWrite ? (*richWrite)(*richChange) : (*plainWrite)(change); };
-        auto accept = [&] {
-            origin_ = richWrite ? std::move(richChange->value.text) : std::move(change.value);
-            originSpans_ = spans_;
-        };
-        return submitWrite(invokeWrite, accept);
-    }
-
     // Following a source resets undo and redo, and reveals the caret afresh.
     void refresh(RichText&& value) {
         session_.cancelComposition();
@@ -281,7 +264,7 @@ private:
 
 // A text field can be changed now: not read only, not composing, with a source and a write timing. The edit operations and the
 // editing items of the context menu both follow this one rule.
-inline bool textEditable(const Component& component, const TextFieldState& field) {
-    return !component.readOnly && !field.composing() && field.writable();
+inline bool textEditable(const ComponentRead& c, const TextFieldState& field) {
+    return !c.readOnly() && !field.composing() && field.writable(c.hasGroupWriteTiming());
 }
 }

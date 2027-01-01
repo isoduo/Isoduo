@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "about_desktop.hpp"
 #include "isoduo/desktop.hpp"
 #include "isoduo/semantics.hpp"
@@ -50,4 +51,7 @@ void verifyAbout() {
         }
     }
 }
-int main() { const test::Case cases[] = {{"AB01-AB02 desktop", verifyAbout}}; return test::run("About desktop", cases); }
+// Legacy case: AB01-AB02 desktop
+TEST(AboutDesktop, verifyAbout) {
+    verifyAbout();
+}

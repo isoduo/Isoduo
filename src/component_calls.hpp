@@ -61,6 +61,8 @@ static_assert(!wall::exposesUiPointer<HandleRef>, "A component module can read t
 // A typed handle's declared operation: liveness, then the executor on its component (check, semantic capture, check again,
 // apply). `gone` is what a handle of a removed component answers (the usual text unless the operation says otherwise).
 Result execute(const HandleRef& handle, ErasedOperation operation, std::u16string_view gone = componentGone);
+// Button invocation runs the shared scoped declaration without exposing a legacy context to the module.
+Result invokeButton(const ButtonHandle& handle);
 // The same for a declared read, which needs no access to change anything: the Result of its steps (see executeRead).
 Result executeDeclaredRead(const HandleRef& handle, ErasedOperation operation);
 // The same for a declared read: it answers a Query, with the value the apply step left in `answer`.

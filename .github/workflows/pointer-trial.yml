@@ -1,0 +1,50 @@
+name: Windows pointer trial
+on:
+  push:
+    branches: [main]
+    tags: ['**']
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pointer:
+    continue-on-error: true
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GALLIUM_DRIVER: llvmpipe
+      MESA_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.2.5/mesa3d-26.2.5-release-msvc.7z
+      MESA_SHA256: 997123ef4ce8896204ab912d5b54f19372c487ff9835bcefafa2fca23b8953c2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          toolset: '14.44'
+      - name: Start runner timing
+        run: cmake -DSTART=ON -P cmake/RunPointerTrial.cmake
+      - name: Configure Windows clang-cl Release trial
+        run: cmake --preset windows-clang-cl-release -DISODUO_BUILD_POINTER_TRIAL=ON
+      - name: Build Windows clang-cl Release trial
+        run: cmake --build --preset windows-clang-cl-release --target isoduo_demo_pointer_trial --parallel 2
+      - name: Install application-local Mesa
+        run: cmake -DDESTINATION=build/Release -P cmake/InstallMesa.cmake
+      - name: Verify pointer setup geometry
+        run: ctest --test-dir build/Release --no-tests=error --output-on-failure -R '^pointer_geometry_'
+      - name: Record first attempts
+        env:
+          ISODUO_ISOLATED_POINTER_TRIAL: '1'
+        run: cmake -P cmake/RunPointerTrial.cmake
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pointer-trial-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}-windows-clang-cl-release
+          path: |
+            build/Release/pointer-trial.xml
+            build/Release/pointer-trial-metadata.txt
+            build/Release/Testing/Temporary/

@@ -8,21 +8,23 @@ namespace detail {
 template <> struct TypeModule<RadioGroupHandle> {
     // ---- State: the data connection, whose value is the selected option; its policy holds the items.
     using State = FieldInstance<RadioConnection>;
-    static const RadioConnection* connection(const ComponentRead& c) {
-        const auto* state = c.state<State>();
-        return state ? &state->connection : nullptr;
+    template <class Inspect>
+    static Result inspect(const ComponentRead& c, std::string_view site, Inspect&& local) {
+        return detail::inspectState<State>(c, site, "Component has no radio group state", local);
     }
-    // The connection of a component known to be a radio group; a missing one is an internal framework error.
-    static const RadioConnection& field(const ComponentRead& c) {
-        if (const auto* connected = connection(c)) return *connected;
-        throw std::logic_error("Component has no field state");
+    static bool confirmed(const ComponentRead& c) {
+        bool pending = false;
+        inspect(c, "RadioGroup: confirm pending", [&](const State& state) -> Result {
+            pending = bool(state.connection.confirmed);
+            return {};
+        });
+        return pending;
     }
-    static RadioConnection& field(ComponentWrite& c) {
-        if (auto* state = c.state<State>()) return state->connection;
-        throw std::logic_error("Component has no field state");
-    }
-    template <class Items> static auto option(Items& items, const OptionValue& value) {
-        return std::find_if(items.begin(), items.end(), [&](const auto& item) { return item.value == value; });
+    static Result installItems(ComponentWrite& c, std::vector<OptionItem>& items) {
+        return c.updateInstance("Ui::addRadioGroup", [&](ComponentWrite::Instance& instance) -> Result {
+            instance.require<State>().connection.policy.items = std::move(items);
+            return {};
+        });
     }
     // ---- Operations. A check step gets the read layer of the component context, an apply step the write layer; each
     // declaration borrows its value or handle until it has run.
@@ -30,18 +32,27 @@ template <> struct TypeModule<RadioGroupHandle> {
         return Operation{"RadioGroupHandle::select",
             [&value](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.availableOption(value); !access) return access;
-                const auto& radio = field(c);
-                const auto found = option(radio.policy.items, value);
-                if (found == radio.policy.items.end()) return usage(u"Unknown option");
-                if (!found->enabled) return {Status::disabled, u"Option is disabled"};
-                if (!radio.writable()) return usage(u"Connect an explicit write timing before editing");
+                const bool groupWrite = c.hasGroupWriteTiming();
+                const auto check = inspect(c, "RadioGroupHandle::select", [&](const State& state) -> Result {
+                    const auto& radio = state.connection;
+                    const auto found = std::ranges::find(radio.policy.items, value, &OptionItem::value);
+                    if (found == radio.policy.items.end()) return {Status::invalidValue, u"Unknown option"};
+                    if (!found->enabled) return {Status::disabled, u"Option is disabled"};
+                    if (!radio.writable(groupWrite)) return {Status::notSupported, u"Connect an explicit write timing before editing"};
+                    return {};
+                });
+                if (check.status == Status::invalidValue || check.status == Status::notSupported) return usage(check.message);
+                if (!check) return check;
                 if (c.dispatching()) return {Status::busy, u"Operation is already executing"};
                 return {};
             },
             [&value](ComponentWrite& c) -> Result {
-                auto& radio = field(c);
-                if (radio.value == value) return {};
-                return radio.edit(c, value);
+                bool same = false;
+                if (auto access = c.inspectInstance("RadioGroupHandle::select", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        same = instance.require<State>().connection.value == value;
+                        return {};
+                    }); !access) return access;
+                return same ? Result{} : RadioConnection::edit(c, value);
             }};
     }
     // A selection by key or pointer. Like a semantic request it reports no usage diagnostic. `value` is copied: the write
@@ -53,13 +64,22 @@ template <> struct TypeModule<RadioGroupHandle> {
         return Operation{"RadioGroupHandle::enableOption",
             [&value](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.configurationAccess(); !access) return access;
-                if (option(field(c).policy.items, value) == field(c).policy.items.end()) return usage(u"Unknown option");
-                return {};
+                const auto check = inspect(c, "RadioGroupHandle::enableOption", [&](const State& state) -> Result {
+                    const auto& items = state.connection.policy.items;
+                    return std::ranges::find(items, value, &OptionItem::value) == items.end() ? Result{Status::invalidValue, u"Unknown option"} : Result{};
+                });
+                return check.status == Status::invalidValue ? usage(check.message) : check;
             },
             [&value, enabled](ComponentWrite& c) -> Result {
-                option(field(c).policy.items, value)->enabled = enabled;
-                c.invalidate();
-                return {};
+                const auto result = c.updateInstance("RadioGroupHandle::enableOption", [&](ComponentWrite::Instance& instance) -> Result {
+                    auto& items = instance.require<State>().connection.policy.items;
+                    const auto found = std::ranges::find(items, value, &OptionItem::value);
+                    if (found == items.end()) return {Status::invalidValue, u"Unknown option"};
+                    found->enabled = enabled;
+                    return {};
+                });
+                if (result) c.invalidate();
+                return result;
             }};
     }
     static auto focus() {
@@ -81,7 +101,7 @@ template <> struct TypeModule<RadioGroupHandle> {
         }
         if (verb == Verb::focus) return c.perform(focus());
         // Only with a confirmed write does the node have a confirm verb (ComponentType::confirmPending).
-        if (verb == Verb::confirm && field(c).confirmed) {
+        if (verb == Verb::confirm && confirmed(c)) {
             return c.perform(confirm());
         }
         return std::nullopt;
@@ -142,28 +162,32 @@ public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected, S::error, S::conflict}); }
     void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
-        const auto* field = Module::connection(c);
-        if (!field) return;
-        s.sourceConflict = diverged(field->connected, field->origin, field->sourceValue, field->value);
-        for (const auto& option : field->policy.items) {
-            bool selected = field->value && *field->value == option.value;
-            s.items.push_back({option.value, option.label, option.enabled, selected});
-            if (selected) s.value = option.label;
-        }
+        Module::inspect(c, "radio group description", [&](const Module::State& state) -> Result {
+            const auto& field = state.connection;
+            s.sourceConflict = diverged(field.connected, field.origin, field.sourceValue, field.value);
+            for (const auto& option : field.policy.items) {
+                bool selected = field.value && *field.value == option.value;
+                s.items.push_back({option.value, option.label, option.enabled, selected});
+                if (selected) s.value = option.label;
+            }
+            return {};
+        });
     }
     void describeAdmissions(const ComponentRead& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
-        const auto* field = Module::connection(c);
-        if (!field) return;
-        if (field->writable() && std::any_of(field->policy.items.begin(), field->policy.items.end(), [](const auto& option) { return option.enabled; }))
-            out.push_back(Admission::select);
+        const bool groupWrite = c.hasGroupWriteTiming();
+        Module::inspect(c, "radio group admissions", [&](const Module::State& state) -> Result {
+            const auto& field = state.connection;
+            if (field.writable(groupWrite) && std::any_of(field.policy.items.begin(), field.policy.items.end(), [](const auto& option) { return option.enabled; }))
+                out.push_back(Admission::select);
+            return {};
+        });
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         if (c.item) { if (c.admits(Admission::select)) out.push_back(Verb::select); }
         else ComponentType::verbs(c, out);
     }
     bool confirmPending(const ComponentRead& c) const override {
-        const auto* field = Module::connection(c);
-        return field && bool(field->confirmed);
+        return Module::confirmed(c);
     }
     std::optional<Result> perform(const PerformContext& c) const override {
         auto write = c.write();
@@ -177,7 +201,7 @@ public:
     // none (appearance_adaptation.hpp). What the framework owns stays here: it checks the parts the adaptation answered with,
     // and it draws each option's focus ring and hover from the option's area, which an adaptation cannot leave out.
     void arrange(ComponentLayout& c) const override {
-        const auto semantics = *c.read().describe();
+        const auto semantics = c.describe();
         adaptationOr(c.appearance, baseRadioGroupAdaptation()).arrange(c, semantics);
         checkParts(c, semantics);
     }
@@ -210,8 +234,10 @@ public:
             if (key.repeat) return {};
             int direction = key.key == Key::right || key.key == Key::down ? 1 : key.key == Key::left || key.key == Key::up ? -1 : 0;
             if (!direction) return {};
-            const auto& items = Module::field(c).policy.items;
-            const auto target = focusOption(*c.describe());
+            const auto snapshot = c.describe();
+            if (!snapshot) return {Status::notFound, std::u16string(componentGone)};
+            const auto& items = snapshot->items;
+            const auto target = focusOption(*snapshot);
             int n = static_cast<int>(items.size()), index = direction > 0 ? -1 : n;
             for (int i = 0; i < n; ++i) if (items[i].value == target) { index = i; break; }
             for (int i = index + direction; i >= 0 && i < n; i += direction)
@@ -222,9 +248,14 @@ public:
     }
     void pointerDown(ComponentWrite& c, std::optional<std::size_t> option) const override { c.armPointer(option); }
     Result pointerUp(ComponentWrite& c, const PointerRelease& release) const override {
-        const auto& items = Module::field(c).policy.items;
-        if (!release.pressedOption || release.pressedOption != release.option || *release.option >= items.size()) return {};
-        return Module::selectByUser(c, items[*release.option].value);
+        if (!release.pressedOption || release.pressedOption != release.option) return {};
+        std::optional<OptionValue> value;
+        if (auto access = c.inspectInstance("radio group pointer release", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                const auto& items = instance.require<Module::State>().connection.policy.items;
+                if (*release.option < items.size()) value = items[*release.option].value;
+                return {};
+            }); !access) return access;
+        return value ? Module::selectByUser(c, std::move(*value)) : Result{};
     }
 private:
     // The framework's check of an arrangement. The parts a radio group has follow from its content alone: a group label, an
@@ -257,7 +288,7 @@ const ComponentType& radioGroupType() {
 using RadioGroupModule = detail::TypeModule<RadioGroupHandle>;
 Query<RadioGroupHandle> Ui::addRadioGroup(ComponentConfig config, std::vector<OptionItem> items) {
     return detail::add<RadioGroupHandle>(state_.get(), ComponentKind::radioGroup, std::move(config), "Ui::addRadioGroup",
-        [&items](detail::ComponentWrite& c) { RadioGroupModule::field(c).policy.items = std::move(items); },
+        [&items](detail::ComponentWrite& c) { if (!RadioGroupModule::installItems(c, items)) throw std::logic_error("Cannot initialize radio group items"); },
         [&items](const detail::ComponentRead&) {
             return detail::validOptionIds(items) ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};
         });
@@ -300,7 +331,13 @@ Query<ComponentSnapshot> RadioGroupHandle::describe() const {
 Query<std::optional<OptionValue>> RadioGroupHandle::draft() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<std::optional<OptionValue>> {
         auto s = describe(); if (!s) return {s.status, s.message, std::nullopt};
-        return {Status::ok, {}, RadioGroupModule::field(c).value};
+        std::optional<OptionValue> value;
+        auto access = RadioGroupModule::inspect(c, "RadioGroupHandle::draft", [&](const RadioGroupModule::State& state) -> Result {
+            value = state.connection.value;
+            return {};
+        });
+        if (!access) return {access.status, std::move(access.message), std::nullopt};
+        return {Status::ok, {}, std::move(value)};
     });
 }
 }

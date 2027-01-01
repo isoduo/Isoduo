@@ -6,8 +6,8 @@
 //      class derived from it when the type keeps more (dropdown.cpp, list.cpp, slider.cpp).
 //      The module needs no map in UiState and no removal code; adopt() only if it refuses a component supplied as data.
 //      A callback the state keeps is a StoredCallback (a ReplaceableCallback when running it may replace it) and its source
-//      an InstalledSource or InstalledRead (core_types.hpp), so that a check step, which sees the state as const, cannot
-//      write or subscribe through it.
+//      a ReadConnection (read_connection.hpp). A check step sees the state as const and can read the source.
+//      The read connection owns subscription cancellation and notification validity.
 //   2. TypeModule<XxxHandle>: the type's operations. Each operation is declared once (detail::Operation) and both channels run
 //      that declaration: its check step takes the component context's read layer (const ComponentRead&), its apply step the
 //      write layer (ComponentWrite&), which ADR 0022's "validate everything before changing anything" makes a type guarantee.
@@ -46,6 +46,26 @@ const ComponentType& labelType();
 const ComponentType& navigationListType();
 const ComponentType& tabsType();
 const ComponentType& textFieldType();
+
+// ---- The shell of a step on a type's own state; `missing` names the state when the component has none.
+template <class State, class Local>
+Result inspectState(const ComponentRead& c, std::string_view site, const char* missing, Local&& local) {
+    return c.inspectInstance(site, [&](const ComponentRead::Instance& instance, bool readOnly) -> Result {
+        const auto& state = instance.require<State>(missing);
+        if constexpr (std::is_invocable_v<Local&, const State&, bool>) return local(state, readOnly);
+        else return local(state);
+    });
+}
+template <class State, class Local>
+Result updateState(ComponentWrite& c, std::string_view site, const char* missing, Local&& local) {
+    return c.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
+        auto& state = instance.require<State>(missing);
+        if constexpr (std::is_void_v<std::invoke_result_t<Local&, State&>>) {
+            local(state);
+            return {};
+        } else return local(state);
+    });
+}
 
 // ---- The removal every handle's remove() runs. The executor hands the component to both steps, so no id is needed.
 inline auto removeOperation() {

@@ -143,7 +143,11 @@ string(CONCAT archive_plan "{${identity}," [=[
     "source_zip@windows-clang-cl-release":{"id":"source_zip","configuration":"windows-clang-cl-release",
       "status":"required","scope":"archive","proposed":true,"actual":true,"reason":""},
     "source_tar_gz@linux-clang-release-core":{"id":"source_tar_gz","configuration":"linux-clang-release-core",
-      "status":"required","scope":"archive","proposed":true,"actual":true,"reason":""}
+      "status":"required","scope":"archive","proposed":true,"actual":true,"reason":""},
+    "uia-stress@windows-clang-cl-release":{"id":"uia-stress","configuration":"windows-clang-cl-release",
+      "status":"trial","scope":"candidate-only","proposed":true,"actual":true,"reason":""},
+    "clipboard_stress@windows-clang-cl-release":{"id":"clipboard_stress","configuration":"windows-clang-cl-release",
+      "status":"trial","scope":"candidate-only","proposed":true,"actual":true,"reason":""}
   }}]=])
 file(WRITE "${PLAN}" "${archive_plan}")
 file(SHA256 "${PLAN}" digest)
@@ -155,16 +159,21 @@ function(expect_summary expected pattern)
   file(WRITE "${root}/outputs" "")
   file(REMOVE "${root}/verdict.json")
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DPLAN=${PLAN}" "-DRESULTS=${root}/results"
-    "-DPR_RUNS=${root}/runs.json"
+    "-DPR_RUNS=${root}/runs.json" "-DRECORD=${root}/no-record.json"
     "-DOUTPUT=${root}/verdict.json" -P "${ci}/ReportVerdict.cmake"
     RESULT_VARIABLE result ERROR_VARIABLE error)
   file(READ "${root}/summary" displayed)
   file(READ "${root}/outputs" outputs)
   if((expected STREQUAL "success" AND NOT result STREQUAL "0") OR
      (expected STREQUAL "failure" AND result STREQUAL "0") OR
-     NOT displayed MATCHES "${pattern}" OR NOT outputs MATCHES "verdict=${expected}")
+     NOT outputs MATCHES "verdict=${expected}")
     message(FATAL_ERROR "Expected ${expected} /${pattern}/, got '${displayed}' '${outputs}' ${error}")
   endif()
+  foreach(required_pattern IN ITEMS "${pattern}" ${ARGN})
+    if(NOT displayed MATCHES "${required_pattern}")
+      message(FATAL_ERROR "Missing /${required_pattern}/ in ${expected} summary:\n${displayed}")
+    endif()
+  endforeach()
   file(READ "${root}/verdict.json" evidence)
   string(JSON observed GET "${evidence}" verdict)
   if(NOT observed STREQUAL expected)
@@ -172,7 +181,9 @@ function(expect_summary expected pattern)
   endif()
 endfunction()
 
-expect_summary(success "release-candidate")
+# Both unpromoted trials are reported, and their absence does not decide.
+expect_summary(success "release-candidate" "uia-stress [^\n]*trial [^\n]*missing"
+  "clipboard_stress [^\n]*trial [^\n]*missing")
 set(ENV{VERIFY_NEEDS} [[{"archives":{"result":"skipped"},"decide":{"result":"success"}}]])
 expect_summary(failure "archives.*skipped")
 set(ENV{VERIFY_DIGEST} stale)
@@ -231,7 +242,8 @@ math(EXPR last "${count} - 1")
 foreach(i RANGE ${last})
   string(JSON key MEMBER "${checks}" ${i})
   string(JSON scope GET "${checks}" "${key}" scope)
-  if(scope STREQUAL "ordinary" AND NOT key IN_LIST exceptions)
+  string(JSON status GET "${checks}" "${key}" status)
+  if(scope STREQUAL "ordinary" AND status STREQUAL "required" AND NOT key IN_LIST exceptions)
     string(JSON green SET "${green}" "${key}" [["success"]])
   endif()
 endforeach()
@@ -239,7 +251,84 @@ string(JSON report SET "${full_plan}" archive_revision [[""]])
 string(JSON report SET "${report}" checks "${green}")
 file(WRITE "${root}/results/ordinary.json" "${report}")
 expect_summary(success "comparison-unavailable")
+
+# Drive the shared reporter with the desktop workflow rows. The required
+# inventory above supplies the rest of the successful run.
+file(STRINGS "${ci}/../../.github/workflows/linux.yml" workflow_rows)
+set(trials native_clipboard renderer_session focus_layout)
+set(ids linux_clipboard_transfer linux_renderer_session linux_focus_layout)
+set(outcomes failure skipped success)
+set(missing_patterns "")
+set(outcome_patterns "")
+foreach(compiler IN ITEMS clang gcc)
+  foreach(id outcome IN ZIP_LISTS ids outcomes)
+    set(row "${id} . linux-${compiler}-release . ordinary . trial . run .")
+    list(APPEND missing_patterns "${row} missing")
+    list(APPEND outcome_patterns "${row} ${outcome}")
+  endforeach()
+endforeach()
+expect_summary(success ${missing_patterns})
+
+set(ENV{SOURCE_SHA} "")
+foreach(compiler IN ITEMS clang gcc)
+  set(rows "")
+  foreach(step id outcome IN ZIP_LISTS trials ids outcomes)
+    set(mapping "linux-\${{ matrix.compiler }}-release \${{ steps.${step}.outcome }} ${id}")
+    set(found "")
+    foreach(line IN LISTS workflow_rows)
+      string(STRIP "${line}" line)
+      if(line STREQUAL mapping)
+        set(found "${line}")
+      endif()
+    endforeach()
+    if(found STREQUAL "")
+      message(FATAL_ERROR "Linux desktop report is missing mapping for ${step}: ${mapping}")
+    endif()
+    string(REPLACE "\${{ matrix.compiler }}" "${compiler}" row "${found}")
+    string(REPLACE "\${{ steps.${step}.outcome }}" "${outcome}" row "${row}")
+    string(APPEND rows "${row}\n")
+  endforeach()
+  set(ENV{VERIFY_CHECKS} "${rows}")
+  execute_process(COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${root}/results/trials-${compiler}.json" -P "${producer}"
+    COMMAND_ERROR_IS_FATAL ANY)
+endforeach()
+expect_summary(success ${outcome_patterns})
+
+# A failed ThreadSanitizer trial is listed and does not change the verdict.
+set(mapping "linux-clang-tsan \${{ job.status }} thread_sanitizer")
+set(found "")
+foreach(line IN LISTS workflow_rows)
+  string(STRIP "${line}" line)
+  if(line STREQUAL mapping)
+    set(found "${mapping}")
+  endif()
+endforeach()
+if(found STREQUAL "")
+  message(FATAL_ERROR "Linux ThreadSanitizer report is missing: ${mapping}")
+endif()
+string(REPLACE "\${{ job.status }}" "failure" row "${found}")
+set(ENV{VERIFY_CHECKS} "${row}")
+execute_process(COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${root}/results/trials-tsan.json" -P "${producer}"
+  COMMAND_ERROR_IS_FATAL ANY)
+expect_summary(success "thread_sanitizer . linux-clang-tsan . ordinary . trial . run . failure")
+file(REMOVE "${root}/results/trials-tsan.json")
+file(REMOVE "${root}/results/trials-clang.json" "${root}/results/trials-gcc.json")
 file(READ "${root}/verdict.json" evidence)
+# A complete Clang run and eight GCC passes cannot cover a missing or
+# unsuccessful ninth GCC result. Keep the ordinary plan and its request.
+set(key settings_startup_linux@linux-gcc-release)
+string(JSON incomplete REMOVE "${report}" checks "${key}")
+file(WRITE "${root}/results/ordinary.json" "${incomplete}")
+expect_summary(failure "settings_startup_linux . linux-gcc-release . ordinary . required . run . missing")
+foreach(status IN ITEMS skipped cancelled failure)
+  string(JSON changed SET "${report}" checks "${key}" "\"${status}\"")
+  file(WRITE "${root}/results/ordinary.json" "${changed}")
+  expect_summary(failure "settings_startup_linux . linux-gcc-release . ordinary . required . run . ${status}")
+endforeach()
+string(JSON stale SET "${report}" revision "\"$ENV{VERIFY_BASE}\"")
+file(WRITE "${root}/results/ordinary.json" "${stale}")
+expect_summary(failure "linux_fonts . linux-clang-release . ordinary . required . run . stale revision")
+file(WRITE "${root}/results/ordinary.json" "${report}")
 foreach(key IN LISTS exceptions)
   string(JSON row GET "${checks}" "${key}")
   string(JSON outcome GET "${evidence}" outcomes "${key}")
@@ -254,6 +343,38 @@ foreach(preset IN ITEMS windows-clang-cl-debug-core windows-clang-cl-release-cor
   expect_summary(failure "package_cross_compiler . ${preset} . ordinary . required . run . skipped")
 endforeach()
 file(WRITE "${root}/results/ordinary.json" "${report}")
+# Every trial stays visible without joining the required set. Separate
+# workflows report on their own runs; Render rows come through its report.
+set(rows "")
+foreach(id IN ITEMS default_settings_trial demo_interaction_trial pointer_trial axe_windows_trial)
+  list(APPEND rows "${id} . windows-clang-cl-release . ordinary . trial . run . reported separately")
+endforeach()
+foreach(id IN ITEMS pr03_font_trial pr04_gallery_trial)
+  list(APPEND rows "${id} . windows-clang-cl-release . ordinary . trial . run . missing")
+endforeach()
+expect_summary(success ${rows} "pointer-trial[.]yml" "axe-windows[.]yml" "demo-interaction-trial[.]yml"
+  "default-settings-trial[.]yml")
+file(READ "${CMAKE_CURRENT_LIST_DIR}/../.github/workflows/render.yml" render)
+foreach(mapping IN ITEMS
+    "windows-clang-cl-release \${{ steps.pr03.outcome }} pr03_font_trial"
+    "windows-clang-cl-release \${{ steps.gallery.outcome != 'success' && steps.gallery.outcome || steps.gallery_verify.outcome }} pr04_gallery_trial")
+  string(FIND "${render}" "${mapping}" found)
+  if(found EQUAL -1)
+    message(FATAL_ERROR "Render report is missing the trial mapping: ${mapping}")
+  endif()
+endforeach()
+foreach(status IN ITEMS failure skipped cancelled)
+  string(JSON changed SET "${report}" checks pr03_font_trial@windows-clang-cl-release "\"${status}\"")
+  file(WRITE "${root}/results/ordinary.json" "${changed}")
+  expect_summary(success "pr03_font_trial . windows-clang-cl-release . ordinary . trial . run . ${status}")
+endforeach()
+string(JSON stale SET "${report}" revision "\"$ENV{VERIFY_BASE}\"")
+string(JSON stale SET "${stale}" checks "{\"pr04_gallery_trial@windows-clang-cl-release\":\"success\"}")
+file(WRITE "${root}/results/stale-trial.json" "${stale}")
+file(WRITE "${root}/results/ordinary.json" "${report}")
+expect_summary(success "pr04_gallery_trial . windows-clang-cl-release . ordinary . trial . run . stale revision")
+file(REMOVE "${root}/results/stale-trial.json")
+
 set(forced [[{"id":901,"run_attempt":1,"run_number":42,
   "display_title":"PR #7 / cccccccccccccccccccccccccccccccccccccccc / ci:full"}]])
 file(WRITE "${root}/runs.json" "[${forced},${earlier}]")

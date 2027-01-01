@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Appearance adaptation of the text field (ADR 0023). An appearance decides where the label, the editor, the description and
 // the error of a text field go, while editing, caret hits, selection, input-method composition and the semantic tree stay the
 // type's. The test appearances exist in this file or the shared adaptation fixture, registered for the length of a case.
@@ -265,7 +266,7 @@ Outcome editing(const Appearance& look) {
     page.connect();
     Outcome outcome;
     auto record = [&] {
-        const auto* session = page.state().edit("name");
+        const auto session = page.state().editSnapshot("name");
         outcome.values.push_back(test::requireValue(session->visible()));
         outcome.selections.push_back({session->selection.anchor, session->selection.caret});
     };
@@ -293,7 +294,7 @@ Outcome editing(const Appearance& look) {
     frame = page.arrange(look);
     record();
     const auto& composing = page.placed(frame);
-    check(composing.caretX(page.state().edit("name")->visibleCaret()) == x(7), "The composition caret is inside the editor's area");
+    check(composing.caretX(page.state().editSnapshot("name")->visibleCaret()) == x(7), "The composition caret is inside the editor's area");
     check(page.state().keyDown({.key = Key::backspace}).status == Status::busy, "Editing keys belong to the input method while composing");
     check(bool(page.state().compositionCommit(u"xy")), "Commit");
     record();
@@ -316,7 +317,7 @@ std::pair<unsigned, unsigned> secondLineHit(const Appearance& look) {
     check(item.view.text.x == item.bounds.x + item.textField.editor.x && item.view.text.h == item.textField.editor.h, "Lines fill the editor's area");
     const int x = item.view.text.x + 8 * 2, y = item.view.text.y + item.view.rowHeight + 1;
     check(bool(press(page, frame, x, y)), "Press on the second line");
-    const auto selection = page.state().edit("name")->selection;
+    const auto selection = page.state().editSnapshot("name")->selection;
     return {selection.anchor, selection.caret};
 }
 void editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement() {
@@ -385,7 +386,7 @@ void compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition() {
     const auto compact = page.arrange(look);
     check(compact.result.status == Status::ok && !page.ui.stopReason(), "The arrangement still passes the framework's checks");
     check(page.placed(compact).textField.editor.x < before, "The editor moved at the compact density");
-    const auto* session = page.state().edit("name");
+    const auto session = page.state().editSnapshot("name");
     check(test::requireValue(page.field.describe()).focused && session->composing && session->selection.anchor == 2 && session->selection.caret == 5 &&
               test::requireValue(session->visible()) == u"heab world",
           "Focus, selection and composition stay");
@@ -483,18 +484,44 @@ void printTrace() {
 }
 }
 
+TEST(text_field_adaptation, officialAppearancesArrangeTheirTextFieldsThroughTheirOwnAdaptation) {
+    officialAppearancesArrangeTheirTextFieldsThroughTheirOwnAdaptation();
+}
+
+TEST(text_field_adaptation, officialAppearancesArrangeAtAnyWidthWithoutFailingTheChecks) {
+    officialAppearancesArrangeAtAnyWidthWithoutFailingTheChecks();
+}
+
+TEST(text_field_adaptation, aRegisteredAdaptationPlacesTheRolesInsteadOfThePublicHook) {
+    aRegisteredAdaptationPlacesTheRolesInsteadOfThePublicHook();
+}
+
+TEST(text_field_adaptation, thePublicHookOfAnotherAppearanceIsNotChecked) {
+    thePublicHookOfAnotherAppearanceIsNotChecked();
+}
+
+TEST(text_field_adaptation, editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement) {
+    editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement();
+}
+
+TEST(text_field_adaptation, theFocusRingHoverAndEditorStayWhenAnAdaptationDrawsNothingElse) {
+    theFocusRingHoverAndEditorStayWhenAnAdaptationDrawsNothingElse();
+}
+
+TEST(text_field_adaptation, anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError) {
+    anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError();
+}
+
+TEST(text_field_adaptation, compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition) {
+    compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition();
+}
+
+TEST(text_field_adaptation, compactDensityMayNotDropARole) {
+    compactDensityMayNotDropARole();
+}
+
 int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--print") == 0) { printTrace(); return 0; }
-    static const test::Case cases[] = {
-        {"officialAppearancesArrangeTheirTextFieldsThroughTheirOwnAdaptation", officialAppearancesArrangeTheirTextFieldsThroughTheirOwnAdaptation},
-        {"officialAppearancesArrangeAtAnyWidthWithoutFailingTheChecks", officialAppearancesArrangeAtAnyWidthWithoutFailingTheChecks},
-        {"aRegisteredAdaptationPlacesTheRolesInsteadOfThePublicHook", aRegisteredAdaptationPlacesTheRolesInsteadOfThePublicHook},
-        {"thePublicHookOfAnotherAppearanceIsNotChecked", thePublicHookOfAnotherAppearanceIsNotChecked},
-        {"editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement", editingCaretHitsSelectionAndCompositionAreTheSameUnderAnotherArrangement},
-        {"theFocusRingHoverAndEditorStayWhenAnAdaptationDrawsNothingElse", theFocusRingHoverAndEditorStayWhenAnAdaptationDrawsNothingElse},
-        {"anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError", anArrangementMissingARoleOrLeavingItsPlaceIsAnInternalError},
-        {"compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition", compactDensityMayMovePartsAndKeepsFocusSelectionAndComposition},
-        {"compactDensityMayNotDropARole", compactDensityMayNotDropARole},
-    };
-    return test::run("text_field_adaptation", cases);
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }

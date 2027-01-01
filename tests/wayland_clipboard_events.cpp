@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // The Wayland clipboard backend (linux_wayland_clipboard.cpp) inside the production host window, against data device
 // events a test sends from its own compositor (tests/wayland_compositor_fixture.hpp; no compositor runs). Data moves
 // through real pipes and the backend's non-blocking I/O, one host poll at a time.
@@ -563,27 +564,110 @@ void withoutADataDeviceTheClipboardIsUnsupported() {
 }
 }
 
-int main() {
+// Legacy case: plain and rich text are read
+TEST(WaylandClipboardEvents, plainAndRichTextAreRead) {
     test::requireMovableClock();
-    const test::Case cases[] = {
-        {"plain and rich text are read", plainAndRichTextAreRead},
-        {"an absent text format is not a failure", anAbsentTextFormatIsNotAFailure},
-        {"a failed styled transfer keeps the plain text", aFailedStyledTransferKeepsThePlainText},
-        {"a failed text transfer fails", aFailedTextTransferFails},
-        {"text is delivered whole or the read fails", textIsDeliveredWholeOrTheReadFails},
-        {"a changed source fails the read", aChangedSourceFailsTheRead},
-        {"stale and repeated notifications are ignored", staleAndRepeatedNotificationsAreIgnored},
-        {"large data is received", largeDataIsReceived},
-        {"a write needs focus and an input serial", aWriteNeedsFocusAndAnInputSerial},
-        {"a write is confirmed by its own marker", aWriteIsConfirmedByItsOwnMarker},
-        {"an unconfirmed write fails", anUnconfirmedWriteFails},
-        {"a replaced write is never reported", aReplacedWriteIsNeverReported},
-        {"requested formats are supplied", requestedFormatsAreSupplied},
-        {"a full pipe resumes", aFullPipeResumes},
-        {"a peer that closes early is harmless", aPeerThatClosesEarlyIsHarmless},
-        {"a stalled send expires", aStalledSendExpires},
-        {"losing ownership leaves the new source", losingOwnershipLeavesTheNewSource},
-        {"without a data device the clipboard is unsupported", withoutADataDeviceTheClipboardIsUnsupported},
-    };
-    return test::run("wayland_clipboard_events", cases);
+    plainAndRichTextAreRead();
+}
+
+// Legacy case: an absent text format is not a failure
+TEST(WaylandClipboardEvents, anAbsentTextFormatIsNotAFailure) {
+    test::requireMovableClock();
+    anAbsentTextFormatIsNotAFailure();
+}
+
+// Legacy case: a failed styled transfer keeps the plain text
+TEST(WaylandClipboardEvents, aFailedStyledTransferKeepsThePlainText) {
+    test::requireMovableClock();
+    aFailedStyledTransferKeepsThePlainText();
+}
+
+// Legacy case: a failed text transfer fails
+TEST(WaylandClipboardEvents, aFailedTextTransferFails) {
+    test::requireMovableClock();
+    aFailedTextTransferFails();
+}
+
+// Legacy case: text is delivered whole or the read fails
+TEST(WaylandClipboardEvents, textIsDeliveredWholeOrTheReadFails) {
+    test::requireMovableClock();
+    textIsDeliveredWholeOrTheReadFails();
+}
+
+// Legacy case: a changed source fails the read
+TEST(WaylandClipboardEvents, aChangedSourceFailsTheRead) {
+    test::requireMovableClock();
+    aChangedSourceFailsTheRead();
+}
+
+// Legacy case: stale and repeated notifications are ignored
+TEST(WaylandClipboardEvents, staleAndRepeatedNotificationsAreIgnored) {
+    test::requireMovableClock();
+    staleAndRepeatedNotificationsAreIgnored();
+}
+
+// Legacy case: large data is received
+TEST(WaylandClipboardEvents, largeDataIsReceived) {
+    test::requireMovableClock();
+    largeDataIsReceived();
+}
+
+// Legacy case: a write needs focus and an input serial
+TEST(WaylandClipboardEvents, aWriteNeedsFocusAndAnInputSerial) {
+    test::requireMovableClock();
+    aWriteNeedsFocusAndAnInputSerial();
+}
+
+// Legacy case: a write is confirmed by its own marker
+TEST(WaylandClipboardEvents, aWriteIsConfirmedByItsOwnMarker) {
+    test::requireMovableClock();
+    aWriteIsConfirmedByItsOwnMarker();
+}
+
+// Legacy case: an unconfirmed write fails
+TEST(WaylandClipboardEvents, anUnconfirmedWriteFails) {
+    test::requireMovableClock();
+    anUnconfirmedWriteFails();
+}
+
+// Legacy case: a replaced write is never reported
+TEST(WaylandClipboardEvents, aReplacedWriteIsNeverReported) {
+    test::requireMovableClock();
+    aReplacedWriteIsNeverReported();
+}
+
+// Legacy case: requested formats are supplied
+TEST(WaylandClipboardEvents, requestedFormatsAreSupplied) {
+    test::requireMovableClock();
+    requestedFormatsAreSupplied();
+}
+
+// Legacy case: a full pipe resumes
+TEST(WaylandClipboardEvents, aFullPipeResumes) {
+    test::requireMovableClock();
+    aFullPipeResumes();
+}
+
+// Legacy case: a peer that closes early is harmless
+TEST(WaylandClipboardEvents, aPeerThatClosesEarlyIsHarmless) {
+    test::requireMovableClock();
+    aPeerThatClosesEarlyIsHarmless();
+}
+
+// Legacy case: a stalled send expires
+TEST(WaylandClipboardEvents, aStalledSendExpires) {
+    test::requireMovableClock();
+    aStalledSendExpires();
+}
+
+// Legacy case: losing ownership leaves the new source
+TEST(WaylandClipboardEvents, losingOwnershipLeavesTheNewSource) {
+    test::requireMovableClock();
+    losingOwnershipLeavesTheNewSource();
+}
+
+// Legacy case: without a data device the clipboard is unsupported
+TEST(WaylandClipboardEvents, withoutADataDeviceTheClipboardIsUnsupported) {
+    test::requireMovableClock();
+    withoutADataDeviceTheClipboardIsUnsupported();
 }

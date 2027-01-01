@@ -1,4 +1,6 @@
+#include <gtest/gtest.h>
 #include "drawing_frame_checks.hpp"
+#include "adaptation_fixture.hpp"
 #include "isoduo/layout.hpp"
 #include "core_internal.hpp"
 #include "fake_measure.hpp"
@@ -234,6 +236,86 @@ void presentationRedraw() {
     place();
     place();
     test::check(calls == 5 && border == Color{17,34,51}, "palette override draws once with new color");
+}
+
+void paletteRetiresDrawingArea() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto retired = test::requireValue(ui.addDrawingArea({.id = "retired"}));
+    auto survivor = test::requireValue(ui.addDrawingArea({.id = "survivor"}));
+    struct RetiringLook final : test::Look {
+        using Look::Look;
+        mutable std::function<void()> beforePalette;
+        Palette onPalette() const override {
+            if (auto call = std::exchange(beforePalette, {})) call();
+            return Look::onPalette();
+        }
+    } appearance("retiring drawing palette");
+    Result removal{Status::failed, {}};
+    appearance.beforePalette = [&] { removal = retired.remove(); };
+    int retiredDraws = 0;
+    test::check(bool(retired.onDraw([&](const DrawingEnvironment&) {
+        ++retiredDraws;
+        return Result{};
+    })), "register retired drawing");
+    test::check(bool(survivor.onDraw([](const DrawingEnvironment& env) {
+        return env.fillRect({0, 0, 5, 5}, {20, 40, 60});
+    })), "register surviving drawing");
+    test::FakeMeasure measure;
+    ScrollState scroll;
+    auto root = layout::column({layout::drawingArea(retired, 20), layout::drawingArea(survivor, 20)});
+    auto frame = arrange(root, ui, appearance, measure, 100, 100, 1, scroll);
+    test::check(frame.result && removal && retired.describe().status == Status::notFound, "palette retires the original area");
+    test::check(retiredDraws == 0, "an area retired by its palette never starts drawing");
+    test::check(test::requireValue(survivor.content()).commands.size() == 1, "surviving drawing publishes content");
+}
+
+void drawingMeasurementKeepsRequestedText() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "area"}));
+    test::CallingMeasure measure;
+    std::u16string text = u"abcd";
+    DipSize before{}, measured{};
+    test::check(bool(area.onDraw([&](const DrawingEnvironment& env) {
+        before = test::requireValue(env.measureText(text));
+        measure.call = [&] { std::fill(text.begin(), text.end(), u'\u4e2d'); };
+        measured = test::requireValue(env.measureText(text));
+        return Result{};
+    })), "install drawing that measures text");
+    ScrollState scroll;
+    const auto frame = arrange(layout::drawingArea(area, 20), ui, webAppearance(), measure, 100, 100, 1, scroll);
+    test::check(frame.result && text == u"\u4e2d\u4e2d\u4e2d\u4e2d", "measurement ran application code");
+    test::check(measured == before && before.w > 0, "reentrant measurement uses the text originally requested");
+}
+
+void drawingMeasurementStopsBeforeMoreCallbacks() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto area = test::requireValue(ui.addDrawingArea({.id = "area"}));
+    auto later = test::requireValue(ui.addDrawingArea({.id = "later"}));
+    struct ThrowingLook final : test::Look {
+        using Look::Look;
+        Palette onPalette() const override { throw std::runtime_error("palette failed during measurement"); }
+    } throwing("throwing drawing measurement palette");
+    test::CallingMeasure measure;
+    int measurements = 0, laterDraws = 0;
+    Status nested{};
+    test::check(area.onDraw([&](const DrawingEnvironment& env) {
+        measure.call = [&] {
+            if (++measurements == 1) nested = ui.effectivePalette(throwing, ThemeVariant::light()).status;
+        };
+        return env.drawText(u"measured after drawing", {0, 0, 100, 20}, {}, {20, 40, 60});
+    }) && later.onDraw([&](const DrawingEnvironment&) {
+        ++laterDraws;
+        return Result{};
+    }), "install two drawings");
+    ScrollState scroll;
+    auto root = layout::column({layout::drawingArea(area, 20), layout::drawingArea(later, 20)});
+    const auto frame = arrange(root, ui, webAppearance(), measure, 100, 100, 1, scroll);
+    test::check(nested == Status::failed && frame.result.status == Status::failed && ui.stopReason() &&
+                ui.stopReason()->kind == StopReasonKind::applicationException, "the nested palette failure stops the UI");
+    test::check(measurements == 1 && laterDraws == 0, "a stop during retained text measurement ends the drawing pass");
 }
 
 void callbackAccess() {
@@ -572,7 +654,7 @@ void frameMutations() {
     auto button = test::requireValue(ui.addButton({.id = "advance"}));
     button.bind([&] { return ui.simulateFrame(0ms); });
     button.invoke();
-    test::check(calls == 2 && !b.describe(), "removal withdraws a later callback");
+    test::check(calls == 2 && b.describe().status == Status::notFound, "removal withdraws a later callback");
     Status worker{};
     std::thread([&] { worker = a.requestFrame().status; }).join();
     test::check(worker == Status::wrongThread, "wrong thread cannot schedule");
@@ -583,6 +665,57 @@ void frameMutations() {
                 "exception stops UI");
     place();
     test::check(draws == before, "stopped UI skips pending drawing");
+}
+
+void runningFrameKeepsOriginalCallback() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto current = test::requireValue(ui.addDrawingArea({.id = "current"}));
+    auto first = test::requireValue(ui.addDrawingArea({.id = "first"}));
+    auto last = test::requireValue(ui.addDrawingArea({.id = "last"}));
+    auto retired = test::requireValue(ui.addDrawingArea({.id = "retired"}));
+    test::FakeMeasure measure;
+    ScrollState scroll;
+    auto place = [&](const DrawingAreaHandle& target, bool includeRetired) {
+        std::vector<layout::Node> areas{
+            layout::drawingArea(target, 20), layout::drawingArea(first, 20), layout::drawingArea(last, 20)
+        };
+        if (includeRetired) areas.push_back(layout::drawingArea(retired, 20));
+        return arrange(layout::column(std::move(areas)), ui, webAppearance(), measure, 100, 100, 1, scroll);
+    };
+    test::check(bool(place(current, true).result), "place all requested areas");
+    std::vector<int> trace;
+    auto record = [&](int value) {
+        return [&, value](const FrameInfo&) { trace.push_back(value); return Result{}; };
+    };
+    std::optional<DrawingAreaHandle> replacement;
+    bool keptCapture = false;
+    auto capture = std::make_shared<int>(1);
+    std::weak_ptr<int> observed = capture;
+    test::check(first.onFrame(record(2)) && last.onFrame(record(3)) && retired.onFrame(record(4)) &&
+        current.onFrame([&, capture = std::move(capture)](const FrameInfo&) -> Result {
+            trace.push_back(*capture);
+            if (auto replaced = current.onFrame(record(5)); !replaced) return replaced;
+            if (auto removed = current.remove(); !removed) return removed;
+            if (auto removed = retired.remove(); !removed) return removed;
+            keptCapture = !observed.expired();
+            replacement = test::requireValue(ui.addDrawingArea({.id = "current"}));
+            if (auto installed = replacement->onFrame(record(6)); !installed) return installed;
+            if (auto frame = place(*replacement, false); !frame.result) return frame.result;
+            if (auto requested = replacement->requestFrame(); !requested) return requested;
+            return {Status::failed, {}};
+        }), "install callbacks");
+    test::check(current.requestFrame() && last.requestFrame() && retired.requestFrame() && first.requestFrame(),
+                "accept requests in an order different from placement and identifier order");
+
+    constexpr std::string_view failure = "current frame callback failed";
+    test::check(ui.simulateFrame({}) && trace == std::vector<int>{1, 3, 2},
+                "the surviving requests run in order and the retired requests do not transfer");
+    test::check(keptCapture && observed.expired() && replacement && current.requestFrame().status == Status::notFound,
+                "the replaced callback owns its capture until returning and the old handle stays retired");
+    test::check(std::ranges::count(ui.diagnostics(), failure) == 1, "the retired original's failure is reported once");
+    test::check(ui.simulateFrame({}) && trace == std::vector<int>{1, 3, 2, 6},
+                "the replacement runs on its own request in the next frame");
 }
 
 void applicationFrames() {
@@ -648,11 +781,94 @@ void rendererFailureRefusesConfiguration() {
     test::check(ui.diagnostics().size() == diagnostics, "no usage diagnostic");
 }
 
-int main() {
-    const test::Case cases[] = {{"retained frame during draw", retainedFrameDuringDraw}, {"drawing config", drawingConfig}, {"frame mutations", frameMutations}, {"application frames", applicationFrames}, {"motion changes", motionChanges}, {"drawing text", drawingText}, {"nested clips", nestedClips}, {"invisible drawings", invisibleDrawings}, {"localized failure", localizedFailure},
-        {"callback access", callbackAccess}, {"presentation redraw", presentationRedraw}, {"retained rectangle", retainedRectangle}, {"redraw lifecycle", redrawLifecycle},
-        {"restored window requests hidden redraw", restoredWindowRequestsHiddenRedraw}, {"restored window without pending redraw", restoredWindowWithoutPendingRedraw},
-        {"invalid rectangles and height", invalidRectanglesAndHeight}, {"image semantics", imageSemantics}, {"page and dialog", pageAndDialog},
-        {"renderer failure refuses configuration", rendererFailureRefusesConfiguration}};
-    return test::run("drawing area", cases);
+TEST(drawing_area, retained_frame_during_draw) {
+    retainedFrameDuringDraw();
+}
+
+TEST(drawing_area, drawing_config) {
+    drawingConfig();
+}
+
+TEST(drawing_area, frame_mutations) {
+    frameMutations();
+}
+
+TEST(drawing_area, running_frame_keeps_original_callback) {
+    runningFrameKeepsOriginalCallback();
+}
+
+TEST(drawing_area, palette_retires_drawing_area) {
+    paletteRetiresDrawingArea();
+}
+
+TEST(drawing_area, drawing_measurement_keeps_requested_text) {
+    drawingMeasurementKeepsRequestedText();
+}
+
+TEST(drawing_area, drawing_measurement_stops_before_more_callbacks) {
+    drawingMeasurementStopsBeforeMoreCallbacks();
+}
+
+TEST(drawing_area, application_frames) {
+    applicationFrames();
+}
+
+TEST(drawing_area, motion_changes) {
+    motionChanges();
+}
+
+TEST(drawing_area, drawing_text) {
+    drawingText();
+}
+
+TEST(drawing_area, nested_clips) {
+    nestedClips();
+}
+
+TEST(drawing_area, invisible_drawings) {
+    invisibleDrawings();
+}
+
+TEST(drawing_area, localized_failure) {
+    localizedFailure();
+}
+
+TEST(drawing_area, callback_access) {
+    callbackAccess();
+}
+
+TEST(drawing_area, presentation_redraw) {
+    presentationRedraw();
+}
+
+TEST(drawing_area, retained_rectangle) {
+    retainedRectangle();
+}
+
+TEST(drawing_area, redraw_lifecycle) {
+    redrawLifecycle();
+}
+
+TEST(drawing_area, restored_window_requests_hidden_redraw) {
+    restoredWindowRequestsHiddenRedraw();
+}
+
+TEST(drawing_area, restored_window_without_pending_redraw) {
+    restoredWindowWithoutPendingRedraw();
+}
+
+TEST(drawing_area, invalid_rectangles_and_height) {
+    invalidRectanglesAndHeight();
+}
+
+TEST(drawing_area, image_semantics) {
+    imageSemantics();
+}
+
+TEST(drawing_area, page_and_dialog) {
+    pageAndDialog();
+}
+
+TEST(drawing_area, renderer_failure_refuses_configuration) {
+    rendererFailureRefusesConfiguration();
 }

@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "isoduo/core.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
@@ -173,4 +174,104 @@ void exercise() {
     check(modalUi.addNavigationList({.id="nav"}, {{{"x"},u"X",true,{first}}}, {"x"}).status == Status::invalidValue, "dialog member rejected");
 }
 
-int main() { const test::Case cases[] = {{"navigation", exercise}}; return test::run("navigation", cases); }
+void blurDisablesDestination() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto field = test::requireValue(ui.addTextField({.id="field"}));
+    const auto nav = test::requireValue(ui.addNavigationList({.id="nav"},
+        {{{"one"}, u"One", true, {field}}, {{"two"}, u"Two", true, {}}}, {"one"}));
+    int changes = 0;
+    Result disabled;
+    check(bool(nav.onPageChange([&](auto, auto) { ++changes; })), "observe page changes");
+    check(bool(field.onBlur([&] { disabled = nav.enablePage({"two"}, false); })), "install blur");
+    check(bool(field.focus()), "focus the member of the active page");
+    const auto result = nav.select({"two"});
+    check(bool(disabled), "blur disabled the destination");
+    check(result.status == Status::disabled && test::requireValue(nav.selected()).id == "one" &&
+          changes == 0, "activation abandons the destination disabled by blur");
+}
+void pageCallbackReplacesItself() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto nav = test::requireValue(ui.addNavigationList({.id="nav"},
+        {{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}}, {"one"}));
+    std::vector<std::pair<std::string, std::string>> deliveries;
+    Result nested, replacement;
+    bool sawCommit = false;
+    check(bool(nav.onPageChange([&](OptionValue old, OptionValue next) {
+        deliveries.emplace_back(old.id, next.id);
+        sawCommit = test::requireValue(nav.selected()) == next;
+        nested = nav.select(old);
+        replacement = nav.onPageChange([&](OptionValue from, OptionValue to) {
+            deliveries.emplace_back(from.id, to.id);
+        });
+    })), "install the original callback");
+    check(bool(nav.focus()) && bool(nav.select({"two"})) && sawCommit &&
+          nested.status == Status::busy && replacement, "page state is committed before callback reentry");
+    check(bool(nav.select({"one"})) && deliveries == std::vector<std::pair<std::string, std::string>>{
+          {"one", "two"}, {"two", "one"}}, "each activation delivers once to its own callback");
+    check(detail::access(ui).focused() == "nav" && test::requireValue(nav.selected()).id == "one",
+          "focus and active page remain consistent");
+}
+
+void dialogBlurDisablesInitialFocus() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto opener = test::requireValue(ui.addTextField({.id="opener"}));
+    const auto initial = test::requireValue(ui.addButton({.id="initial"}));
+    const auto fallback = test::requireValue(ui.addButton({.id="fallback"}));
+    int settlements = 0;
+    bool closedDuringSettlement = false;
+    DialogHandle dialog;
+    dialog = test::requireValue(ui.addDialog("dialog", {initial}, initial, fallback,
+        [&, count = 0](bool) mutable {
+            settlements = ++count;
+            closedDuringSettlement = !test::requireValue(dialog.isOpen());
+        }));
+    Result disabled;
+    check(bool(opener.focus()) && bool(opener.onBlur([&] { disabled = initial.enable(false); })),
+          "start with a focused opener that disables the dialog initial component");
+    const auto result = dialog.open(opener);
+    check(disabled && result.status == Status::disabled && !test::requireValue(dialog.isOpen()) && settlements == 0,
+          "blur that disables initial focus leaves the dialog closed");
+    check(bool(opener.onBlur({})) && bool(initial.enable(true)), "restore initial focus eligibility");
+    check(bool(dialog.open()) && bool(dialog.settle(false)) && closedDuringSettlement && settlements == 1 &&
+          bool(dialog.open()) && bool(dialog.settle(false)) && settlements == 2,
+          "settlement sees the closed dialog and retains callback state across openings");
+}
+
+
+void stopDuringDialogSettlementSuppressesResult() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto initial = test::requireValue(ui.addTextField({.id="initial"}));
+    const auto fallback = test::requireValue(ui.addButton({.id="fallback"}));
+    int deliveries = 0;
+    const auto dialog = test::requireValue(ui.addDialog("dialog", {initial}, initial, fallback,
+        [&](bool) { ++deliveries; }));
+    check(bool(initial.onBlur([] { throw std::runtime_error("dialog blur stopped the UI"); })) &&
+          bool(dialog.open()) && test::requireValue(dialog.isOpen()), "open the dialog before stopping on blur");
+    const auto result = dialog.settle(false);
+    check(ui.stopReason() && ui.stopReason()->message == "dialog blur stopped the UI", "retain the first stop reason");
+    check(result.status == Status::failed && deliveries == 0, "stopping during focus restoration suppresses the result callback");
+}
+
+TEST(navigation, navigation) {
+    exercise();
+}
+
+TEST(navigation, blurDisablesDestination) {
+    blurDisablesDestination();
+}
+
+TEST(navigation, pageCallbackReplacesItself) {
+    pageCallbackReplacesItself();
+}
+
+TEST(navigation, dialogBlurDisablesInitialFocus) {
+    dialogBlurDisablesInitialFocus();
+}
+
+TEST(navigation, stopDuringDialogSettlementSuppressesResult) {
+    stopDuringDialogSettlementSuppressesResult();
+}

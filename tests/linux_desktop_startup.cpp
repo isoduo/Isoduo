@@ -1,6 +1,8 @@
+#include <gtest/gtest.h>
 #include "isoduo/desktop.hpp"
 #include "check.hpp"
 #include <cstdlib>
+#include <string_view>
 
 using namespace isoduo;
 
@@ -46,10 +48,33 @@ void bothDisplayVariables() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"Unavailable native displays report structured failures", noDisplay},
-        {"The login session chooses the backend unless explicitly overridden", bothDisplayVariables},
-    };
-    return test::run("Linux desktop startup", cases);
+// Legacy case: Unavailable native displays report structured failures
+TEST(LinuxDesktopStartup, noDisplay) {
+    noDisplay();
+}
+
+// Legacy case: The login session chooses the backend unless explicitly overridden
+TEST(LinuxDesktopStartup, bothDisplayVariables) {
+    bothDisplayVariables();
+}
+
+int main(int argc, char** argv) {
+    // The other desktop is live in a private session. A fallback would now
+    // succeed, unlike the fixture in which both displays are unavailable.
+    if (argc == 2 && std::string_view(argv[1]) == "--opposite") {
+        if (!getenv("ISODUO_VIRTUAL_SESSION") || !getenv("XDG_SESSION_TYPE")) return 2;
+        const auto missing = std::string_view(getenv("XDG_SESSION_TYPE")) == "x11" ?
+            DesktopBackendKind::wayland : DesktopBackendKind::x11;
+        try {
+            expectWindowFailure(missing, missing);
+            std::cout << "PASS explicit unavailable backend did not fall back\n";
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << "FAIL " << error.what() << '\n';
+            return 1;
+        }
+    }
+    testing::InitGoogleTest(&argc, argv);  // takes its own options out of the arguments
+    if (argc != 1) return 2;
+    return RUN_ALL_TESTS();
 }

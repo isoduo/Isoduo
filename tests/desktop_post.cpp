@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Desktop::post through the public desktop interface: work from another thread runs once, in order, on the
 // desktop thread inside run(), wakes an idle host, and is refused once the host has closed. On Linux run it
 // in a native session (it opens a window); on Windows it is a CTest.
@@ -398,17 +399,47 @@ void diagnosticReceiverDoesNotReceiveItsOwnDiagnostics() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"posted work runs on the desktop thread", postedWorkRunsOnTheDesktopThread},
-        {"unrun work is discarded with the host", unrunWorkIsDiscardedWithTheHost},
-        {"hosted line spacing rejection", hostedLineSpacingRejection},
-        {"invalid title rejection", invalidTitleRejection},
-        {"empty owner post rejection", emptyOwnerPostRejection},
-        {"empty worker post rejection", emptyWorkerPostRejection},
-        {"drawing usage diagnostic delivery follows the draw", drawingUsageDiagnosticDeliveryFollowsTheDraw},
-        {"a throwing diagnostic receiver is disabled", throwingDiagnosticReceiverIsDisabled},
-        {"a receiver does not receive its own diagnostics", diagnosticReceiverDoesNotReceiveItsOwnDiagnostics},
-    };
-    return test::run("desktop post", cases);
+// Legacy case: posted work runs on the desktop thread
+TEST(DesktopPost, postedWorkRunsOnTheDesktopThread) {
+    postedWorkRunsOnTheDesktopThread();
+}
+
+// Legacy case: unrun work is discarded with the host
+TEST(DesktopPost, unrunWorkIsDiscardedWithTheHost) {
+    unrunWorkIsDiscardedWithTheHost();
+}
+
+// Legacy case: hosted line spacing rejection
+TEST(DesktopPost, hostedLineSpacingRejection) {
+    hostedLineSpacingRejection();
+}
+
+// Legacy case: invalid title rejection
+TEST(DesktopPost, invalidTitleRejection) {
+    invalidTitleRejection();
+}
+
+// Legacy case: empty owner post rejection
+TEST(DesktopPost, emptyOwnerPostRejection) {
+    emptyOwnerPostRejection();
+}
+
+// Legacy case: empty worker post rejection
+TEST(DesktopPost, emptyWorkerPostRejection) {
+    emptyWorkerPostRejection();
+}
+
+// Legacy case: drawing usage diagnostic delivery follows the draw
+TEST(DesktopPost, drawingUsageDiagnosticDeliveryFollowsTheDraw) {
+    drawingUsageDiagnosticDeliveryFollowsTheDraw();
+}
+
+// Legacy case: a throwing diagnostic receiver is disabled
+TEST(DesktopPost, throwingDiagnosticReceiverIsDisabled) {
+    throwingDiagnosticReceiverIsDisabled();
+}
+
+// Legacy case: a receiver does not receive its own diagnostics
+TEST(DesktopPost, diagnosticReceiverDoesNotReceiveItsOwnDiagnostics) {
+    diagnosticReceiverDoesNotReceiveItsOwnDiagnostics();
 }

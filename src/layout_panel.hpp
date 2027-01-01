@@ -5,6 +5,7 @@
 // frame are written back once a frame is placed. Each function is documented where UiState declares it
 // (core_internal.hpp).
 #include "core_types.hpp"
+#include "component_type.hpp"
 #include <map>
 #include <optional>
 #include <string>
@@ -17,33 +18,42 @@ public:
     LayoutPanel(UiState& ui) : ui_(ui) {}
 
     // Lookups.
-    const std::vector<Component>& components() const;
-    const Component* find(std::string_view id) const;
+    std::vector<std::pair<Id, LabelKind>> associatedLabels(std::string_view target) const;
+    std::optional<ComponentLayout> componentLayout(const ComponentHandle& handle, const Appearance& appearance,
+                                                    LayoutMeasure& measure, Placement& placement, int width,
+                                                    float scale, bool settles);
     std::optional<Id> layoutId(const ComponentHandle& handle) const;
     ComponentHandle layoutHandle(std::string_view id);
     bool retiredComponent(const ComponentHandle& handle) const;
     Result available(std::string_view id, bool ignoreRendererFailure = false) const;
-    std::optional<ComponentSnapshot> describe(std::string_view id) const;
+    bool live(const ComponentHandle& handle) const;
+    bool stopped() const;
+    bool popupOpen(std::string_view id) const;
+    bool menuOpen() const;
+    std::optional<ComponentSnapshot> describe(const Placement& placement) const;
     const PresentationSettings& presentation() const;
-    const Id& focused() const;
-    const std::u16string* tooltipText(std::string_view id) const;
+    Id focused() const;
+    std::optional<std::u16string> tooltipText(const Placement& source) const;
     std::optional<MenuView> menuView() const;
 
     // Scroll and popup state that layout reads and keeps in step with the frame.
     ScrollState* menuScroll();
     ScrollState* dialogScroll();
     bool menuReveal();
-    PopupParts popupAt(std::string_view id);
+    std::uint64_t popupRevision() const;
+    std::optional<PopupParts> popupParts(const Placement& source);
+    bool settlePopup(const Placement& source, std::uint64_t revision, const PopupParts& expected,
+                     int offset, ScrollRegion* region);
     void closePopup();
     ScrollState& lineScroll(const Id& id);
     ScrollState* sidewaysScroll(std::string_view id);
-    void setScrollableText(std::string id, ScrollState& state, int maximum, int lineHeight);
+    void setScrollableText(const ComponentHandle& handle, ScrollState& state, int maximum, int lineHeight);
 
     // What layout writes back once the frame is placed.
     void bindFrameOwner(Frame& frame) noexcept;
     void frameVisibility(std::map<Id, bool, std::less<>> visibility);
     void semanticFrame(const Frame& frame);
-    void arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
+    bool arrangeDrawing(const Placement& placement, const Appearance& appearance, float scale, LayoutMeasure& measure);
     void hoverRefresh(const Frame& frame);
     void sliderTrackRefresh(const Frame& frame);
 

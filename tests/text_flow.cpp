@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 // #80 text alignment, line spacing and paragraph spacing through the public core, semantic and layout
 // seams, with a deterministic fake text backend. Expected values are worked out by hand in each case.
@@ -271,11 +272,11 @@ void verticalKeysKeepTheDrawnHorizontalPositionOfAlignedLines() {
     check(x == 172, "The caret is at the end of the right-aligned line");
     check(bool(host.keyDown({.key = Key::down})), "Down");
     Laid below(ui, handle);
-    const auto caret = host.edit("t")->selection.caret;
+    const auto caret = host.editSnapshot("t")->selection.caret;
     check(caret == 11 && below.frame.find(handle)->caretX(caret) == 172, "The caret lands under the same drawn x, at the end of the shorter line");
     check(bool(host.keyDown({.key = Key::up})), "Up");
     Laid above(ui, handle);
-    check(host.edit("t")->selection.caret == 8 && above.frame.find(handle)->caretX(8) == 172, "And back");
+    check(host.editSnapshot("t")->selection.caret == 8 && above.frame.find(handle)->caretX(8) == 172, "And back");
 }
 
 // Code review 2026-11-12 item 9: the lines cursor keys use are the last arrange's. A property change without a
@@ -297,9 +298,9 @@ void verticalKeysAfterAPropertyChangeDoNotUseTheOldLines() {
     // Line 0 is 64 px wide and drawn from 108, so the caret at its end is at x = 172. Line 1 "ab" is drawn from 144
     // (16 px wide, flush right): x = 172 is past its end, so the caret lands at the end of "ab". Up then returns under
     // the same drawn x, at the end of the long line.
-    check(host.edit("t")->selection.caret == 11, "Down lands at the end of the shorter line");
+    check(host.editSnapshot("t")->selection.caret == 11, "Down lands at the end of the shorter line");
     check(bool(host.keyDown({.key = Key::up})), "Up");
-    check(host.edit("t")->selection.caret == 8, "And back to the end of the long line");
+    check(host.editSnapshot("t")->selection.caret == 8, "And back to the end of the long line");
     // The same for every other property that moves lines: each makes the next key relayout exactly once.
     struct Change { const char* name; std::function<Result()> apply; };
     const Change changes[] = {
@@ -476,11 +477,11 @@ void scrollingASpacedFieldMovesWholeLinesAndPageKeysUseTheVisibleCount() {
     auto& host = detail::access(ui);
     check(bool(host.focus("t")), "Focus the field");
     host.select("t", 0, 0);
-    check(bool(host.keyDown({.key = Key::pageDown})) && host.edit("t")->selection.caret == 6, "Page Down moves by the three visible lines");
+    check(bool(host.keyDown({.key = Key::pageDown})) && host.editSnapshot("t")->selection.caret == 6, "Page Down moves by the three visible lines");
     Laid after(ui, handle);
     check(test::requireValue(handle.scrollLine()) == 3, "The first visible line follows the page");
     check(after.frame.find(handle)->caretRect(6).y == after.frame.find(handle)->view.text.y, "The caret's line is now the top row");
-    check(bool(host.keyDown({.key = Key::pageUp})) && host.edit("t")->selection.caret == 0, "Page Up goes back");
+    check(bool(host.keyDown({.key = Key::pageUp})) && host.editSnapshot("t").value().selection.caret == 0, "Page Up goes back");
 }
 
 void aLargerTextSizeScalesTheRowOfAFieldProportionally() {
@@ -510,8 +511,8 @@ void draggingSelectsByTheDrawnPositionOfAlignedLines() {
     const auto* p = laid.frame.find(handle);
     // Line 1 "ef" (16 px) is right-aligned: drawn from 12 + 144 = 156, stops at 156, 164, 172.
     check(test::requireValue(laid.frame.selectTo(ui, handle, 164, p->view.text.y + 24 + 5)), "Drag into the second row");
-    check(host.edit("t")->selection.anchor == 0 && host.edit("t")->selection.caret == 6, "The caret is one character into the drawn line");
-    check(test::requireValue(laid.frame.selectTo(ui, handle, 20, p->view.text.y + 24 + 5)) && host.edit("t")->selection.caret == 5, "Dragging left of the text selects up to its start");
+    check(host.editSnapshot("t")->selection.anchor == 0 && host.editSnapshot("t")->selection.caret == 6, "The caret is one character into the drawn line");
+    check(test::requireValue(laid.frame.selectTo(ui, handle, 20, p->view.text.y + 24 + 5)) && host.editSnapshot("t")->selection.caret == 5, "Dragging left of the text selects up to its start");
 }
 
 void theInputMethodAnchorsAtTheDrawnCaretOfAnAlignedField() {
@@ -523,7 +524,7 @@ void theInputMethodAnchorsAtTheDrawnCaretOfAnAlignedField() {
         check(bool(host.compositionUpdate(u"ㄅ", 1)), "Start composing one wide character (16 px)");
         Laid laid(ui, handle);
         const auto* p = laid.frame.find(handle);
-        const auto caret = host.edit("t")->visibleCaret();
+        const auto caret = host.editSnapshot("t")->visibleCaret();
         // The composition is 16 px wide: centered it starts (area - 16) / 2 in, and the caret follows it.
         const int start = multiline ? p->view.text.x + (p->view.text.w - 16) / 2 : p->bounds.x + p->textField.editor.x + (p->textField.editor.w - 16) / 2;
         const auto rect = p->caretRect(caret);
@@ -543,32 +544,98 @@ void aRunTimeChangeReflowsTheNextFrame() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"a label aligns each line inside its own width", aLabelAlignsEachLineInsideItsOwnWidth},
-        {"line spacing multiplies the font line height", lineSpacingMultipliesTheFontLineHeightAndCentersTheGlyphs},
-        {"rejected line spacing is diagnosed", rejectedLineSpacingIsDiagnosed},
-        {"paragraph spacing adds space only after an LF", paragraphSpacingAddsSpaceOnlyAfterALineFeed},
-        {"out-of-range values are invalid and change nothing", outOfRangeValuesAreInvalidAndChangeNothing},
-        {"a scrollable label steps one actual row", aScrollableLabelStepsOneActualRow},
-        {"a single-line field places short text by its alignment", aSingleLineFieldPlacesShortTextByItsAlignment},
-        {"an empty centered field puts the caret in the middle", anEmptyCenteredFieldPutsTheCaretInTheMiddle},
-        {"text wider than the field scrolls whatever the alignment", textWiderThanTheFieldScrollsWhateverTheAlignment},
-        {"line spacing makes a single-line field taller", lineSpacingMakesASingleLineFieldTallerAndCentersTheText},
-        {"a multi-line field aligns every display line", aMultiLineFieldAlignsEveryDisplayLine},
-        {"vertical keys after a property change relay out", verticalKeysAfterAPropertyChangeDoNotUseTheOldLines},
-        {"pointer hits follow the drawn position",pointerHitsFollowTheDrawnPositionOfAnAlignedLine},
-        {"vertical keys keep the drawn x of aligned lines", verticalKeysKeepTheDrawnHorizontalPositionOfAlignedLines},
-        {"multi-line height counts spaced rows and gaps", multiLineHeightCountsTheSpacedRowsAndParagraphGaps},
-        {"wrapped lines add no paragraph gap in a field", softWrappedLinesAddNoParagraphGapInAField},
-        {"a click between rows belongs to the row above", aClickBetweenRowsBelongsToTheRowAbove},
-        {"the semantic layer matches the typed handles", theSemanticLayerReadsAndWritesTheThreePropertiesLikeTheHandles},
-        {"every subject aligns in every appearance and density", everySubjectAlignsInEveryAppearanceAndDensity},
-        {"a spaced field scrolls whole lines; page keys use the visible count", scrollingASpacedFieldMovesWholeLinesAndPageKeysUseTheVisibleCount},
-        {"a larger text size scales the row proportionally", aLargerTextSizeScalesTheRowOfAFieldProportionally},
-        {"dragging selects by the drawn position", draggingSelectsByTheDrawnPositionOfAlignedLines},
-        {"the input method anchors at the drawn caret", theInputMethodAnchorsAtTheDrawnCaretOfAnAlignedField},
-        {"a run-time change reflows the next frame", aRunTimeChangeReflowsTheNextFrame},
-    };
-    return test::run("text_flow", cases);
+TEST(text_flow, a_label_aligns_each_line_inside_its_own_width) {
+    aLabelAlignsEachLineInsideItsOwnWidth();
+}
+
+TEST(text_flow, line_spacing_multiplies_the_font_line_height) {
+    lineSpacingMultipliesTheFontLineHeightAndCentersTheGlyphs();
+}
+
+TEST(text_flow, rejected_line_spacing_is_diagnosed) {
+    rejectedLineSpacingIsDiagnosed();
+}
+
+TEST(text_flow, paragraph_spacing_adds_space_only_after_an_LF) {
+    paragraphSpacingAddsSpaceOnlyAfterALineFeed();
+}
+
+TEST(text_flow, out_of_range_values_are_invalid_and_change_nothing) {
+    outOfRangeValuesAreInvalidAndChangeNothing();
+}
+
+TEST(text_flow, a_scrollable_label_steps_one_actual_row) {
+    aScrollableLabelStepsOneActualRow();
+}
+
+TEST(text_flow, a_single_line_field_places_short_text_by_its_alignment) {
+    aSingleLineFieldPlacesShortTextByItsAlignment();
+}
+
+TEST(text_flow, an_empty_centered_field_puts_the_caret_in_the_middle) {
+    anEmptyCenteredFieldPutsTheCaretInTheMiddle();
+}
+
+TEST(text_flow, text_wider_than_the_field_scrolls_whatever_the_alignment) {
+    textWiderThanTheFieldScrollsWhateverTheAlignment();
+}
+
+TEST(text_flow, line_spacing_makes_a_single_line_field_taller) {
+    lineSpacingMakesASingleLineFieldTallerAndCentersTheText();
+}
+
+TEST(text_flow, a_multi_line_field_aligns_every_display_line) {
+    aMultiLineFieldAlignsEveryDisplayLine();
+}
+
+TEST(text_flow, vertical_keys_after_a_property_change_relay_out) {
+    verticalKeysAfterAPropertyChangeDoNotUseTheOldLines();
+}
+
+TEST(text_flow, pointer_hits_follow_the_drawn_position) {
+    pointerHitsFollowTheDrawnPositionOfAnAlignedLine();
+}
+
+TEST(text_flow, vertical_keys_keep_the_drawn_x_of_aligned_lines) {
+    verticalKeysKeepTheDrawnHorizontalPositionOfAlignedLines();
+}
+
+TEST(text_flow, multi_line_height_counts_spaced_rows_and_gaps) {
+    multiLineHeightCountsTheSpacedRowsAndParagraphGaps();
+}
+
+TEST(text_flow, wrapped_lines_add_no_paragraph_gap_in_a_field) {
+    softWrappedLinesAddNoParagraphGapInAField();
+}
+
+TEST(text_flow, a_click_between_rows_belongs_to_the_row_above) {
+    aClickBetweenRowsBelongsToTheRowAbove();
+}
+
+TEST(text_flow, the_semantic_layer_matches_the_typed_handles) {
+    theSemanticLayerReadsAndWritesTheThreePropertiesLikeTheHandles();
+}
+
+TEST(text_flow, every_subject_aligns_in_every_appearance_and_density) {
+    everySubjectAlignsInEveryAppearanceAndDensity();
+}
+
+TEST(text_flow, a_spaced_field_scrolls_whole_lines_page_keys_use_the_visible_count) {
+    scrollingASpacedFieldMovesWholeLinesAndPageKeysUseTheVisibleCount();
+}
+
+TEST(text_flow, a_larger_text_size_scales_the_row_proportionally) {
+    aLargerTextSizeScalesTheRowOfAFieldProportionally();
+}
+
+TEST(text_flow, dragging_selects_by_the_drawn_position) {
+    draggingSelectsByTheDrawnPositionOfAlignedLines();
+}
+
+TEST(text_flow, the_input_method_anchors_at_the_drawn_caret) {
+    theInputMethodAnchorsAtTheDrawnCaretOfAnAlignedField();
+}
+
+TEST(text_flow, a_run_time_change_reflows_the_next_frame) {
+    aRunTimeChangeReflowsTheNextFrame();
 }

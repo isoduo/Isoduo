@@ -19,12 +19,16 @@ inline BOOL CALLBACK findWindow(HWND window, LPARAM data) {
     }
     return TRUE;
 }
-inline IUIAutomationElement* findId(IUIAutomation* automation, IUIAutomationElement* root, const wchar_t* id) {
+inline IUIAutomationElement* findId(IUIAutomation* automation, IUIAutomationElement* root, const wchar_t* id,
+                                   HRESULT* query = nullptr) {
+    if (query) *query = E_FAIL;
     if (!root) return nullptr;
     VARIANT value; VariantInit(&value); value.vt = VT_BSTR; value.bstrVal = SysAllocString(id);
     IUIAutomationCondition* condition = nullptr; IUIAutomationElement* element = nullptr;
-    if (SUCCEEDED(automation->CreatePropertyCondition(UIA_AutomationIdPropertyId, value, &condition))) {
-        root->FindFirst(TreeScope_Descendants, condition, &element); condition->Release();
+    if (value.bstrVal && SUCCEEDED(automation->CreatePropertyCondition(UIA_AutomationIdPropertyId, value, &condition)) && condition) {
+        const HRESULT result = root->FindFirst(TreeScope_Descendants, condition, &element);
+        if (query) *query = result;
+        condition->Release();
     }
     VariantClear(&value); return element;
 }

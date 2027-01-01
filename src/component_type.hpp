@@ -60,13 +60,25 @@ class LayoutRecord {
 public:
     // `placed` is the framework's record, not a copy of it.
     LayoutRecord(UiState& state, const Component& placed);
-    const Component& operator*() const;
-    const Component* operator->() const { return &**this; }
+    ComponentConfig configuration() const;
+    double lineSpacing() const;
+    int paragraphSpacing() const;
+    std::u16string label() const;
+    std::u16string value() const;
+    JustifyMethod justifyMethod() const;
+    WritingMode writingMode() const;
+    int verticalDigits() const;
+    bool readOnly() const;
+    bool enabled() const;
+    bool multiline() const;
+    bool rich() const;
+    unsigned visibleLines() const;
+    TextAlign textAlign() const;
 private:
+    friend struct ComponentLayout;
+    const Component& resolve() const;
     UiState& ui_;
-    Id id_;
-    // Where the record was last found, so that an access need not search all of them. Only a removal ahead of it moves it.
-    mutable std::size_t position_;
+    ComponentIdentity identity_;
 };
 // The four contexts below keep the UiState behind them to themselves (ADR 0024): a module reaches the shared UI
 // foundation through the layer a context hands out.
@@ -91,6 +103,7 @@ struct ComponentLayout {
     Density density() const;
     // The component context (component_context.hpp) a module reaches the shared UI foundation through.
     ComponentRead read() const;
+    ComponentSnapshot describe() const;
     // The write layer, for what arranging settles in the component's own persistent view state (a scroll position, an offset).
     ComponentWrite write() const;
 private:
@@ -118,6 +131,7 @@ public:
     // The only source of paint colors: the appearance's palette for the current theme variant,
     // with the Ui's palette overrides applied.
     Palette palette() const;
+    bool admitted() const;
     // Pointer hover: the overlay is drawn for the hovered component (hovered()) or for one of its items
     // (hovered(item)); both are false when the presentation switch is off or the target is not admitted.
     bool hovered() const;
@@ -185,10 +199,9 @@ enum class Admission { focus, activate, select, copy, edit, cut, paste, undo, re
 // Internal admission categories never cross the public snapshot boundary.
 // What a type needs to say which verbs one semantic node offers; the component and item are enabled, not hidden and not behind a modal.
 struct VerbContext {
-    VerbContext(UiState& state, const Component& asked, const ComponentSnapshot& described,
+    VerbContext(UiState& state, ComponentIdentity identity, const ComponentSnapshot& described,
                 const std::vector<Admission>& admitted, bool isItem)
-        : component(asked), semantics(described), admissions(admitted), item(isItem), ui_(state) {}
-    const Component& component;
+        : semantics(described), admissions(admitted), item(isItem), ui_(state), identity_(std::move(identity)) {}
     const ComponentSnapshot& semantics;
     const std::vector<Admission>& admissions;
     bool item;                                             // the node is one item of the component
@@ -198,12 +211,14 @@ struct VerbContext {
 private:
     friend class UiState;
     UiState& ui_;
+    ComponentIdentity identity_;
 };
 // One semantic verb arriving at a type. invalidArgument() is the common answer for a verb whose argument does not fit.
 struct PerformContext {
-    PerformContext(UiState& state, const NodeRef& target, Verb asked, const Argument& given, const NodeSnapshot& snapshot,
+    PerformContext(UiState& state, ComponentIdentity identity, const NodeRef& target, Verb asked, const Argument& given, const NodeSnapshot& snapshot,
                    std::function<Result()> refusal)
-        : ref(target), verb(asked), argument(given), node(snapshot), invalidArgument(std::move(refusal)), ui_(state) {}
+        : ref(target), verb(asked), argument(given), node(snapshot), invalidArgument(std::move(refusal)),
+          ui_(state), identity_(std::move(identity)) {}
     const NodeRef& ref;
     Verb verb;
     const Argument& argument;
@@ -211,9 +226,11 @@ struct PerformContext {
     std::function<Result()> invalidArgument;
     // The component context (component_context.hpp) a module reaches the shared UI foundation through.
     ComponentWrite write() const;
+    Result invokeButton() const;
 private:
     friend class UiState;
     UiState& ui_;
+    ComponentIdentity identity_;
 };
 class ComponentType {
 public:
@@ -267,14 +284,17 @@ public:
     // Refuses (it throws) a component supplied as data (the UiState constructor, the test seam) that the type cannot hold.
     virtual void adopt(const Component&) const {}
     // The state a new component of this type keeps in its instance record (null: none). Called once per component at
-    // creation; ComponentRead::state<State>() reads it back. At the removal safe point UiState ends its subscriptions
+    // creation; ComponentRead::inspectInstance reads it back. At the removal safe point UiState ends its subscriptions
     // (InstanceState::unsubscribe) and destroys it, and does the same for every component left when it is destroyed.
     virtual std::unique_ptr<InstanceState> createState(const Component&) const { return nullptr; }
     // The type opens a popup that holds its items (a dropdown): the popup owns the wheel and a press outside it closes it, its
     // items show no bounds while it is closed and start no tooltip.
     virtual bool opensPopup() const { return false; }
     // The parts of that popup for one component; nullopt: the component has none.
-    virtual std::optional<PopupParts> popup(ComponentWrite&) const { return std::nullopt; }
+    virtual std::optional<PopupParts> popup(const ComponentRead&) const { return std::nullopt; }
+    virtual void clearPopupCandidate(ComponentWrite::Instance&) const {}
+    virtual bool settlePopup(ComponentWrite&, const PopupParts&, int, ScrollRegion*) const { return false; }
+    virtual bool ownsPopupScroll(const ComponentRead&, const ScrollRegion&) const { return false; }
     // The type's rows have an entry cursor (a list): layout keeps the cursor row visible and anchors the scroll to a row, a
     // press does not move the row under the pointer, and the keyboard menu hangs from the current row.
     virtual bool hasRowCursor() const { return false; }
@@ -341,15 +361,16 @@ std::optional<OptionValue> focusOption(const ComponentSnapshot& snapshot);
 const ComponentType* findComponentType(ComponentKind kind);
 // The focus ring's thickness in physical pixels for these settings. Layout reserves at least this much room
 // around whatever a ring frames, whether or not the component is focused, so focus never moves anything.
-int focusRingWidth(UiState& ui, const Appearance& appearance, float scale);
+int focusRingWidth(UiState& ui, const Appearance& appearance, float scale, const Placement* painted = nullptr);
 // Text flow (#80), in physical pixels. A row is what one display line occupies: the font's line height
 // times the line spacing (never less than the line height). The paragraph gap is the extra space after
 // a paragraph ended by an LF, scaled from DIP, never rounded up to a pixel when it is 0.
 int textRow(int lineHeight, double lineSpacing);
 int paragraphGap(const ComponentConfig& component, float scale);
+int paragraphGap(int spacing, float scale);
 // The alignment to draw now (#84): the component's own, except that the user's "justified text as left"
 // setting turns justify and distribute into left. Reads of the property itself stay unchanged.
-TextAlign drawnTextAlign(const Component& component, const PresentationSettings& settings);
+TextAlign drawnTextAlign(const ComponentConfig& component, const PresentationSettings& settings);
 // The same rule for an alignment value alone (what UIA reports from a semantic node): the one place that knows it.
 TextAlign drawnTextAlign(TextAlign align, const PresentationSettings& settings);
 

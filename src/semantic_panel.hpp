@@ -12,12 +12,17 @@
 #include <vector>
 
 namespace isoduo::detail {
+class ComponentType;
+
 class SemanticPanel {
 public:
     SemanticPanel(UiState& ui) : ui_(ui) {}
 
     // Queries. The first four are the semantic tree's own reads.
-    Query<NodeSnapshot> semanticGet(const NodeRef& ref);
+    Query<NodeSnapshot> semanticGet(const NodeRef& ref, std::optional<std::uint64_t> expected = {});
+    static Query<NodeSnapshot> getExisting(Ui&, const NodeRef&, std::uint64_t instance);
+    static Query<NodeSnapshot> closedMenuOwner(Ui&, const SemanticEvent&);
+    static Result performExisting(Ui&, const NodeRef&, std::uint64_t instance, Verb, Argument = {});
     Query<std::vector<NodeRef>> semanticChildren(const NodeRef& parent);
     Query<Palette> semanticPalette();
     Query<Color> semanticTextColor(const NodeRef& ref, std::string_view name);
@@ -27,7 +32,8 @@ public:
     Query<TextSpan> paragraphAt(std::string_view id, unsigned offset);
     Query<unsigned> wordStop(std::string_view id, unsigned offset, bool forward);
     const Component* find(std::string_view id) const;
-    ComponentHandle layoutHandle(std::string_view id);
+    ComponentHandle layoutHandle(const NodeSnapshot& node);
+    bool currentComponent(const NodeSnapshot& node) const;
 
     // Events.
     Query<Subscription> subscribeSemantics(std::function<void(const SemanticEvent&)> callback);
@@ -54,14 +60,14 @@ public:
     Result clearSimulatedHover();
 
     // What the platform accessibility providers read.
-    const EditSession* edit(std::string_view id) const;
+    std::optional<EditSession> edit(std::string_view id) const;
     NodeRef semanticParent(const NodeRef& ref) const;
     std::vector<unsigned> wordUnitBoundaries(std::string_view id) const;
     std::vector<unsigned> paragraphBoundaries(std::string_view id) const;
 
-    // The environment itself, only to hand to a component type's own functions (ComponentType::perform and
-    // confirmPending), which see all of it. A reader of this panel cannot name a member through it.
-    UiState& environment() const { return ui_; }
+    std::optional<Result> perform(const ComponentType& type, const NodeRef& ref, Verb verb, const Argument& argument,
+                                  const NodeSnapshot& node, std::function<Result()> invalidArgument);
+    bool confirmPending(const ComponentType& type, std::string_view id) const;
 
 private:
     UiState& ui_;

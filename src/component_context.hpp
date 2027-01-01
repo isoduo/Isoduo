@@ -23,6 +23,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -52,6 +53,22 @@ private:
 };
 class ComponentRead;
 class ComponentWrite;
+template <class T> class ReadConnection;
+// A fresh lookup may find a replacement. Resuming work needs an identity
+// issued from the original installed record.
+struct ComponentLookup {
+    std::string_view id;
+};
+class ComponentIdentity {
+    friend class UiState;
+    friend class ComponentRead;
+    friend class ComponentWrite;
+    friend struct ComponentCalls;
+    ComponentIdentity(Id id, std::weak_ptr<void> lifetime)
+        : id_(std::move(id)), lifetime_(std::move(lifetime)) {}
+    Id id_;
+    std::weak_ptr<void> lifetime_;
+};
 // One public operation, declared once: its name, a validate step and an apply step. The executor (runOperation in
 // core_internal.hpp) is the only caller of the two steps. Validate takes
 // `Result (const ComponentRead&, const UsageError&)`, so it can only look, and apply takes `Result (ComponentWrite&)` (ADR
@@ -120,30 +137,39 @@ struct ValueDrag {
     bool held = false;
     double seenOrigin = 0, seenWidth = 1;
     int threshold = 4;
+    std::uint64_t sequence = 0;
 };
 
 class ComponentRead {
 public:
-    ComponentRead(UiState& ui, const Component& component) : ui_(ui), id_(component.id), kind_(component.kind) {}
+    ComponentRead(UiState& ui, const Component& component, const Placement* painted = nullptr);
     // A component that is being created: the framework holds no record of it yet, so the layer reads the caller's.
     struct Unadded {};
-    ComponentRead(UiState& ui, const Component& component, Unadded) : ComponentRead(ui, component) { unadded_ = &component; }
+    ComponentRead(UiState& ui, const Component& component, Unadded)
+        : ui_(ui), unadded_(&component), kind_(component.kind) {}
     // ---- The component itself.
-    // The component's record is the framework's: it moves when application code adds a component and goes when application
-    // code removes this one. So the layer keeps the id and looks the record up on every call: a reference it returned
-    // holds only until application code runs. A removed component reads as a disabled, read-only one without content.
-    const Component& component() const { return unadded_ ? *unadded_ : record(); }
-    const Id& id() const noexcept { return id_; }
+    // Copy configuration from the original instance. A removed component reads as disabled and read-only.
+    std::u16string label() const { return configuration().label; }
+    bool enabled() const { return configuration().enabled; }
+    bool readOnly() const { return configuration().readOnly; }
+    bool multiline() const { return configuration().multiline; }
+    bool rich() const { return configuration().rich; }
+    std::size_t maxLength() const { return configuration().maxLength; }
+    unsigned visibleLines() const { return configuration().visibleLines; }
+    WritingMode writingMode() const { return configuration().writingMode; }
+    int verticalDigits() const { return configuration().verticalDigits; }
+    bool acceptsTextValue(std::u16string_view value) const;
+    const Id& id() const noexcept { return unadded_ ? unadded_->id : identity_->id_; }
     // The component's description now; nullopt when it no longer exists.
     std::optional<ComponentSnapshot> describe() const;
     // ---- What an operation may check before it changes anything. Each answers the Result the executor reports.
     Result available(bool ignoreRendererFailure = false) const;
     Result configurationAccess(bool readOnly = false) const;
     Result focusable() const;
-    Result invocable() const;
     // ---- Facts about the component's place in the UI.
     bool hasAction() const;
-    bool inConfirmationGroup() const;   // a confirmation group's button writes this component
+    bool inConfirmationGroup() const;   // this button owns a confirmation group
+    bool hasGroupWriteTiming() const;  // a confirmation group writes this field
     bool referencedByDialog() const;    // a dialog is made of it or names it
     bool dispatching() const;           // an operation is running now
     bool invoking() const;              // a press is running the component's action now
@@ -161,7 +187,7 @@ public:
     bool focusInPage(std::size_t page) const;
     // ---- What the component shows and where the user is.
     std::u16string text() const;                        // the text it shows now: its reader's, its draft or its own value
-    std::u16string labelTargetError() const;           // only the target of this error label
+    std::optional<std::u16string> labelTargetError() const;  // present for an error label, even if its target has no error
     bool focused() const;                               // this component has the focus
     // ---- Text flow (labels and text fields): whether the component may take the value. A refusal is the Result the
     // executor reports; `usage` words a use error as the declared operation's own.
@@ -173,15 +199,15 @@ public:
     // operation a use error is reported under (empty on the semantic channel, which reports none).
     const WordBreaker& dictionary() const;      // the word breaker the field's word segmentation consults
     // The field can be edited now: not read only, not composing, with a source and a write timing, and no operation running.
-    Result writableText(const TextFieldState*& field, std::string_view usageOperation = {}) const;
-    Result writableRichText(const TextFieldState*& field, std::string_view usageOperation = {}) const;  // and rich
+    Result writableText(std::string_view usageOperation = {}) const;
+    Result writableRichText(std::string_view usageOperation = {}) const;  // and rich
     Result validateTextValue(std::u16string_view value, std::string_view usageOperation) const;  // within the field's limits
     std::optional<Color> namedColor(std::string_view name) const;   // a rich field's color name in the theme now
     bool popupOpen() const;             // this component's popup is open
     bool armed() const;                 // a pointer press armed this component for its release
     bool motionEnabled() const;         // animations may play now (presentation motion, system preference, a visible window)
-    // The value drag this component holds, null when it holds none.
-    const ValueDrag* valueDrag() const;
+    // The value drag this component holds, empty when it holds none.
+    std::optional<ValueDrag> valueDrag() const;
     // Where the component's own animation is now, as a share of what it moves; nothing while it is not live (see
     // ComponentType::transitionLive).
     std::optional<double> animatedRatio() const;
@@ -196,19 +222,24 @@ public:
     public:
         explicit Instance(const InstanceState* state) : state_(state) {}
         template <class State> const State* state() const { return dynamic_cast<const State*>(state_); }
+        // The state a component of this type is known to have; a missing one is an internal framework error.
+        template <class State> const State& require(const char* missing = "Component has no field state") const {
+            if (const auto* found = state<State>()) return *found;
+            throw std::logic_error(missing);
+        }
     private:
         const InstanceState* state_;
     };
-    // The state the component's type keeps for it, null when it has none of this class.
-    template <class State> const State* state() const { return Instance(instance()).state<State>(); }
+    // Read local state of the original instance. Internal snapshots may still inspect a pending instance.
+    Result inspectInstance(std::string_view site, const std::function<Result(const Instance&, bool readOnly)>& inspect) const;
     // ---- The application's data source. A read that throws stops the UI environment (ADR 0022): nullopt then.
     // `read` may connect another source: the running function is held here, so the replacement does not destroy it.
     template <class T> std::optional<T> readSource(const InstalledRead<T>& read, std::string_view where) const {
         std::optional<T> value;
-        const auto running = read.hold();
+        const auto running = retainApplication(read.hold());
         // `read` may remove the component: the state lasts until the read returns, for what the caller holds in it.
         const auto held = sharedState();
-        if (!readApplication(where, [&] { value.emplace((*running)()); })) return std::nullopt;
+        if (!readApplication(where, [&] { value.emplace(running()); })) return std::nullopt;
         return value;
     }
     // The UI environment has stopped (ADR 0022).
@@ -223,30 +254,36 @@ private:
     friend class ComponentWrite;
     InstanceState* instance() const;
     std::shared_ptr<const InstanceState> sharedState() const;
-    Component& record() const;  // by id_; a stand-in once the component is gone
+    bool hasInstance() const;
+    const Component& configuration() const { return unadded_ ? *unadded_ : record(); }
+    Component& record() const;  // a stand-in once the component is gone
     UiState& ui_;
     const Component* unadded_ = nullptr;
-    Id id_;
+    const Placement* painted_ = nullptr;
+    std::optional<ComponentIdentity> identity_;
     ComponentKind kind_;
+    mutable std::optional<bool> sourceStoppedUi_;
     mutable std::shared_ptr<Component> removed_;  // the stand-in, made when first asked for
 };
 
 class ComponentWrite : public ComponentRead {
 public:
     using Action = std::function<Result()>;
-    ComponentWrite(UiState& ui, Component& component) : ComponentRead(ui, component) {}
-    using ComponentRead::component;
-    using ComponentRead::state;
+    ComponentWrite(UiState& ui, const Component& component) : ComponentRead(ui, component) {}
     // ---- Change the component.
-    Component& component() { return record(); }
     class Instance {
     public:
         explicit Instance(InstanceState* state) : state_(state) {}
         template <class State> State* state() { return dynamic_cast<State*>(state_); }
+        template <class State> State& require(const char* missing = "Component has no field state") {
+            if (auto* found = state<State>()) return *found;
+            throw std::logic_error(missing);
+        }
     private:
         InstanceState* state_;
     };
-    template <class State> State* state() { return Instance(instance()).state<State>(); }
+    // Mutate only an admitted instance. The callback must finish before any application call.
+    Result updateInstance(std::string_view site, const std::function<Result(Instance&)>& update);
     // The typed handle of the component, which every handle of that type compares equal to. Its operations change the
     // component, so the read layer makes none.
     template <class Handle> Handle handle();
@@ -254,6 +291,9 @@ public:
     // ---- Owner configuration the shared services keep for the component.
     Result setError(std::u16string message);     // empty clears; the type must accept errors
     void setReadOnly(bool readOnly);
+    void setVisibleLines(unsigned lines);
+    void setWritingMode(WritingMode mode);
+    void setVerticalDigits(int digits);
     // Keeps the text flow property a check accepted, and asks the layout and the host to flow the text again.
     void storeTextFlow(TextAlign align);
     void storeTextFlow(JustifyMethod method);
@@ -270,15 +310,13 @@ public:
     Result pasteClipboard();                             // paste what the clipboard holds
     Result deleteSelection();                            // Delete: the selection, nothing when there is none
     Result editKey(KeyPress key);                        // the keys a text field takes
-    void replaceRich(RichText value);                    // the owner's refresh: text and a rich field's styles, history dropped
+    Result replaceRich(RichText value);                  // the owner's refresh: text and a rich field's styles, history dropped
     bool scrollLinesTo(unsigned first);                  // clamps; true when the position changed
     void settleLines(TextFieldView& view, int textSize, int width);  // arrange hands over its lines, gets view.first back
     void setBlurCallback(std::function<void()> callback);  // empty removes it
     // ---- A text that scrolls sideways (vertical writing): `state` belongs to the component and lives until its removal.
     void setVerticalScroll(ScrollState& state, int maximum, int columnWidth);
     void clearVerticalScroll();
-    // Ends a source subscription; a throwing cancel stops the UI environment (ADR 0022) and answers failed.
-    Result unsubscribe(std::function<void()> disconnect, std::string_view where);
     // ---- Frames: the host asks for the next frame while a drawing area wants one.
     void scheduleFrames();                       // tells the host the frame requests changed (nothing without a host)
     std::uint64_t nextFrameRequest();            // the ticket of a frame asked for now
@@ -302,7 +340,7 @@ public:
         return runApplication(where, [&] { static_cast<void>(call()); });
     }
     Result notify();             // tell the application what changed
-    void openPopup();            // the component's popup opens (any other closes)
+    Result openPopup();          // the component's popup opens (any other closes)
     void closePopup();           // the component's popup closes when it is the open one
     void animate(double from, double to);   // the component's own animation runs from where it is shown to where it goes
     void cancelAnimation();      // it is at its value now: nothing slides
@@ -325,24 +363,22 @@ public:
     Result runAsInput(ErasedOperation operation);
     // Runs the operation as a semantic request for this component (ADR 0022: check, then apply).
     Result perform(ErasedOperation operation);
-    // ---- The application's source: how an incoming value is subscribed and installed.
-    // What a source calls when its value changed; it reads the value again through the component's own handling.
-    std::function<void()> sourceNotification();
-    // Subscribes `source` first and installs it, with its disconnect, only if that worked (see UiState::replaceSource).
-    template <class Installed, class Next, class Subscribe>
-    Result replaceSource(Installed& installed, std::function<void()>& disconnect, Next source, Subscribe&& subscribe) {
-        return replaceSubscription(disconnect, [&] { return std::function<void()>(subscribe(source)); },
-                                   [&] { installed = std::move(source); });
-    }
     // ---- Test fault injection (UiState::injectedFault_): the named step throws once when armed.
     void faultPoint(FaultPoint point);
 private:
+    template <class T> friend class ReadConnection;
     // Runs application code that stops the UI environment when it throws; false when it did.
     bool runApplication(std::string_view where, const std::function<void()>& call);
-    // The steps of replaceSource, which names no source type: `subscribe` runs in a containing call, and `install` runs once
-    // it worked.
-    Result replaceSubscription(std::function<void()>& disconnect, const std::function<std::function<void()>()>& subscribe,
-                               const std::function<void()>& install);
+    // ReadConnection supplies the installation check for every notification.
+    std::function<void()> sourceNotification(std::function<bool()> current, void (*changed)(ComponentWrite&));
+    // A throwing cancel stops the UI environment (ADR 0022) and returns failed.
+    Result unsubscribe(std::function<void()> disconnect, std::string_view where);
+    // A successful subscription finishes on its original instance even if it is pending removal.
+    Result completeSourceInstallation(std::string_view site, const std::function<Result(Instance&)>& publish);
+    // Subscribe at the containing application boundary, then install before cancelling the displaced subscription.
+    using PublishSubscription = std::function<Result(std::function<void()>&, std::function<void()>&)>;
+    Result replaceSubscription(const std::function<std::function<void()>()>& subscribe,
+                               const PublishSubscription& publish);
     // Keeps one operation scope open while it lives: what the component changes (a removal) commits after the outermost
     // returns.
     class OperationHold {
@@ -374,5 +410,5 @@ private:
 };
 // The read layer of the component with this id, nullopt when there is none: for code that holds a UiState it cannot see
 // inside (layout.cpp) and so cannot make the layer itself. Defined in component_context.cpp.
-std::optional<ComponentRead> readOf(UiState& ui, std::string_view id);
+std::optional<ComponentRead> readOf(UiState& ui, ComponentLookup lookup);
 }

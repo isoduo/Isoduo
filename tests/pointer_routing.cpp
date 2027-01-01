@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Pointer routing that the Windows and Linux desktop hosts share (src/pointer_routing.hpp): context-menu
 // pointer actions, opening a menu at a point and scrollbar thumb presses and drags. Expected values are
 // worked out by hand from the fixtures' geometry.
@@ -58,6 +59,29 @@ void commandPressFollowsFocusAfterBlur() {
     check(host.focused() == "b" && callsA == 0 && callsB == 3, "each key invokes B once");
 }
 
+void pressDoesNotArmAReplacementListItem() {
+    auto ui = test::createUi();
+    auto field = test::requireValue(ui->addTextField({.id = "field"}));
+    auto list = test::requireValue(ui->addList({.id = "list"}, {{{"a"}, u"A"}}));
+    std::optional<OptionValue> selected;
+    int writes = 0;
+    check(bool(list.connectSource({[&] { return selected; }, test::ignoreNotifications})), "Connect the list source");
+    check(bool(list.connectImmediate([&](const auto& change) {
+        selected = change.value;
+        ++writes;
+        return Result{};
+    })), "Connect the list write");
+    check(bool(field.focus()) && bool(field.onBlur([&] {
+        check(bool(list.setItems({{{"b"}, u"B"}})), "Replace the pressed row during blur");
+    })), "Arrange the focus handoff");
+    auto& host = core(*ui);
+    host.pointerDown("list", 0);
+    host.pointerUp("list", 0);
+    check(!selected && writes == 0, "A release cannot select the row that replaced the original press target");
+    check(bool(host.pointerDown("list", 0)) && bool(host.pointerUp("list", 0)) &&
+          selected == OptionValue{"b"} && writes == 1, "A fresh press and release select the replacement once");
+}
+
 void menuTakesEveryPointerActionWhileOpen() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
     ScrollState scroll;
@@ -74,23 +98,23 @@ void menuTakesEveryPointerActionWhileOpen() {
     check(!detail::routeMenuPointer(state, frame, PointerAction::press, all.x + 2, all.y + 2) && test::requireValue(ui.contextMenuOpen()),
           "a press on a row keeps the menu open");
     check(!detail::routeMenuPointer(state, frame, PointerAction::release, undo.x + 2, undo.y + 2) && test::requireValue(ui.contextMenuOpen()) &&
-          core(ui).edit("note")->selection.anchor == core(ui).edit("note")->selection.caret,
+          core(ui).editSnapshot("note")->selection.anchor == core(ui).editSnapshot("note")->selection.caret,
           "releasing over another row runs nothing");
     check(!detail::routeMenuPointer(state, frame, PointerAction::press, all.x + 2, all.y + 2) &&
           !detail::routeMenuPointer(state, frame, PointerAction::release, all.x + 2, all.y + 2) && !test::requireValue(ui.contextMenuOpen()) &&
-          core(ui).edit("note")->selection.anchor == 0 && core(ui).edit("note")->selection.caret == 11,
+          core(ui).editSnapshot("note")->selection.anchor == 0 && core(ui).editSnapshot("note")->selection.caret == 11,
           "a press and release on one row runs it");
     check(bool(field.select(0, 0)) && bool(ui.openContextMenu(field, MenuPosition{100, 60})), "open again");
     frame = layoutOf(ui, nodes(), scroll);
     check(!detail::routeMenuPointer(state, frame, PointerAction::rightPress, all.x + 2, all.y + 2) && test::requireValue(ui.contextMenuOpen()),
           "a right press inside the menu keeps it open");
     check(!detail::routeMenuPointer(state, frame, PointerAction::rightRelease, all.x + 2, all.y + 2) && !test::requireValue(ui.contextMenuOpen()) &&
-          core(ui).edit("note")->selection.caret == 11, "a right release on a row runs it at once");
+          core(ui).editSnapshot("note")->selection.caret == 11, "a right release on a row runs it at once");
     for (auto action : {PointerAction::press, PointerAction::rightPress}) {
         check(bool(field.select(0, 0)) && bool(ui.openContextMenu(field, MenuPosition{100, 60})), "open again");
         frame = layoutOf(ui, nodes(), scroll);
         check(detail::routeMenuPointer(state, frame, action, 99, 59) && !test::requireValue(ui.contextMenuOpen()) &&
-              core(ui).edit("note")->selection.caret == 0, "a press outside only closes the menu and asks the host to swallow its release");
+              core(ui).editSnapshot("note").value().selection.caret == 0, "a press outside only closes the menu and asks the host to swallow its release");
     }
 }
 
@@ -108,7 +132,7 @@ void rightClickOpensTheMenuAtTheLineUnderThePointer() {
     const auto target = detail::pointerMenuTarget(core(ui), frame, x, y);
     check(target && target->id == "lines" && target->kind == ComponentKind::textField, "the field under the pointer is the target");
     check(bool(detail::openPointerMenu(core(ui), frame, *target, x, y)) && test::requireValue(ui.contextMenuOpen()), "its menu opens");
-    check(core(ui).edit("lines")->selection.caret == 6, "the caret moves to the start of the third line");
+    check(core(ui).editSnapshot("lines")->selection.caret == 6, "the caret moves to the start of the third line");
     check(!detail::pointerMenuTarget(core(ui), frame, 599, 399), "empty space opens nothing");
 }
 
@@ -197,14 +221,30 @@ void anOpenDropdownPanelTakesThePressOnlyForItsOwnScrollbar() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"command press follows focus after blur", commandPressFollowsFocusAfterBlur},
-        {"the open menu takes every pointer action", menuTakesEveryPointerActionWhileOpen},
-        {"a right click opens the menu at the line under the pointer", rightClickOpensTheMenuAtTheLineUnderThePointer},
-        {"a held thumb follows the pointer", thumbFollowsThePointer},
-        {"an open dialog blocks the page scrollbar under its components", anOpenDialogBlocksThePageScrollbarUnderItsComponents},
-        {"an open dropdown panel takes the press only for its own scrollbar", anOpenDropdownPanelTakesThePressOnlyForItsOwnScrollbar},
-    };
-    return test::run("pointer routing", cases);
+TEST(pointer_routing, command_press_follows_focus_after_blur) {
+    commandPressFollowsFocusAfterBlur();
+}
+
+TEST(pointer_routing, press_does_not_arm_a_replacement_list_item) {
+    pressDoesNotArmAReplacementListItem();
+}
+
+TEST(pointer_routing, the_open_menu_takes_every_pointer_action) {
+    menuTakesEveryPointerActionWhileOpen();
+}
+
+TEST(pointer_routing, a_right_click_opens_the_menu_at_the_line_under_the_pointer) {
+    rightClickOpensTheMenuAtTheLineUnderThePointer();
+}
+
+TEST(pointer_routing, a_held_thumb_follows_the_pointer) {
+    thumbFollowsThePointer();
+}
+
+TEST(pointer_routing, an_open_dialog_blocks_the_page_scrollbar_under_its_components) {
+    anOpenDialogBlocksThePageScrollbarUnderItsComponents();
+}
+
+TEST(pointer_routing, an_open_dropdown_panel_takes_the_press_only_for_its_own_scrollbar) {
+    anOpenDropdownPanelTakesThePressOnlyForItsOwnScrollbar();
 }

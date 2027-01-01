@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "presentation_matrix.hpp"
 #include "x04_drivers.hpp"
 #include "isoduo/semantics.hpp"
@@ -811,7 +812,7 @@ void fontSwitchReflowsActiveComposition() {
         if (change == 2) settings.variant = ThemeVariant::dark();
         if (change == 3) settings.density = Density::compact;
         check(bool(form.ui.setPresentation(settings)), "PS03 presentation change accepted");
-        auto frame = draw(); auto* field = frame.find(form.handles.name); auto* edit = state.edit(ids.name);
+        auto frame = draw(); auto* field = frame.find(form.handles.name); auto edit = state.editSnapshot(ids.name);
         check(field && edit && edit->composing && edit->preedit == u"\u6e2c" && edit->preeditCaret == 1 && test::requireValue(form.handles.name.describe()).focused, "PS03 composition and focus survive presentation change");
         check(field && edit && frame.textOffset(form.handles.name, field->caretX(edit->begin())) == 1 &&
               frame.textOffset(form.handles.name, field->caretX(edit->visibleCaret())) == 2,
@@ -827,14 +828,14 @@ void presentationReflowPreservesEditAndPopup() {
     h.name.setValue(u"ABCDE"); h.name.focus(); h.name.select(1, 3); draw(ids.name);
     for (int size : {28, 12}) {
         auto settings = form.ui.presentation(); settings.textSize = size; check(bool(form.ui.setPresentation(settings)), "PS02 size accepted");
-        auto frame = draw(ids.name); auto* field = frame.find(h.name); auto* session = state.edit(ids.name);
+        auto frame = draw(ids.name); auto* field = frame.find(h.name); auto session = state.editSnapshot(ids.name);
         check(field && session && session->text == u"ABCDE" && session->selection.anchor == 1 && session->selection.caret == 3 && test::requireValue(h.name.describe()).focused, "PS02 selection and focus survive");
         check(frame.textOffset(h.name, field->caretX(2)) == 2, "PS02 new caret hit");
     }
     check(bool(state.compositionUpdate(u"xy", 1)), "PS03 composition starts");
     auto settings = form.ui.presentation(); settings.textSize = 28; form.ui.setPresentation(settings);
-    auto frame = draw(ids.name); auto* session = state.edit(ids.name); auto* field = frame.find(h.name);
-    check(field && session->composing && session->preedit == u"xy" && session->preeditCaret == 1 && frame.textOffset(h.name, field->caretX(session->visibleCaret())) == 2, "PS03 composition preserved");
+    auto frame = draw(ids.name); auto session = state.editSnapshot(ids.name); auto* field = frame.find(h.name);
+    check(field && session && session->composing && session->preedit == u"xy" && session->preeditCaret == 1 && frame.textOffset(h.name, field->caretX(session->visibleCaret())) == 2, "PS03 composition preserved");
     state.compositionCancel(); h.region.focus(); draw(ids.region); h.region.open(); state.keyDown({Key::down}); state.keyDown({Key::down});
     settings.textSize = 12; form.ui.setPresentation(settings); draw(ids.region); settings.textSize = 28; form.ui.setPresentation(settings); frame = draw(ids.region);
     check(test::requireValue(h.region.describe()).expanded && test::requireValue(h.region.describe()).candidate == OptionValue{"south"} && bool(test::popupInClient(frame, {0,0,640,480}, ids.region)), "PS04 popup follows reflow");
@@ -2185,38 +2186,95 @@ void showcaseDrawingMotion() {
     auto& h = form.handles;
     check(bool(h.tabs.activate({"v03"})), "open drawing showcase");
     auto place = [&] { arrange(form.page(), form.ui, *appearance, measure, 960, 720, 1.f, form.scroll); };
-    auto tick = [&](auto elapsed) { check(bool(form.ui.simulateFrame(elapsed)), "deliver showcase frame"); place(); };
-    auto completedWidth = [&] {
-        auto content = h.chart.content();
-        for (const auto& command : test::requireValue(content).commands)
-            if (command.kind == DrawingCommandKind::fillRect) return command.rect.w;
-        return -1.f;
+    auto tick = [&](std::chrono::milliseconds elapsed) {
+        check(bool(form.ui.simulateFrame(elapsed)), "deliver showcase frame");
+        place();
+    };
+    auto indicator = [&] { return test::requireValue(h.indicator.content()); };
+    auto dotAt = [&](float x, float y, const char* expectation) {
+        const auto content = indicator();
+        // Identify the same dot by opacity, so a symmetric ring cannot hide a rotation.
+        const auto dot = std::find_if(content.commands.begin(), content.commands.end(), [](const auto& command) {
+            return command.kind == DrawingCommandKind::roundedRect && command.opacity == 45;
+        });
+        check(dot != content.commands.end(), "indicator contains the first dot");
+        check(std::abs(dot->rect.x + dot->rect.w / 2 - content.size.w / 2 - x) < 0.01f &&
+              std::abs(dot->rect.y + dot->rect.h / 2 - content.size.h / 2 - y) < 0.01f, expectation);
     };
     place();
-    const float trackWidth = test::requireValue(h.chart.content()).size.w - 84.f;
-    check(trackWidth > 0 && std::abs(completedWidth() - trackWidth / 2) < 0.01f, "initial completed bar is half full");
-    check(bool(h.progressFull.invoke()), "change chart data");
     tick(0ms);
-    tick(150ms);
-    check(std::abs(completedWidth() - trackWidth * 0.75f) < 0.01f, "chart reaches midpoint at 150 ms");
-    tick(150ms);
-    check(std::abs(completedWidth() - trackWidth) < 0.01f, "chart reaches endpoint at 300 ms");
-    auto dots = test::requireValue(h.indicator.content()).commands;
-    tick(100ms);
-    check(dots != test::requireValue(h.indicator.content()).commands, "indicator rotates");
+    dotAt(12, 0, "indicator starts on the right");
+    tick(250ms);
+    dotAt(0, 12, "indicator advances a quarter turn in 250 ms");
+    const auto paused = indicator().commands;
     check(bool(h.pauseIndicator.invoke()) && !test::requireValue(form.ui.animating()), "pause withdraws frame requests");
-    dots = test::requireValue(h.indicator.content()).commands;
-    tick(500ms);
-    check(dots == test::requireValue(h.indicator.content()).commands, "paused indicator stays still");
+    tick(375ms);
+    check(indicator().commands == paused, "paused indicator stays still");
     check(bool(h.pauseIndicator.invoke()) && test::requireValue(form.ui.animating()), "resume requests frames");
-    for (auto preference : {MotionPreference::reduce, MotionPreference::off}) {
-        check(bool(form.ui.simulateSystemMotion(preference)), "change motion preference");
-        check(bool(h.progressZero.invoke()), "empty chart");
+    tick(125ms);
+    dotAt(0, 12, "the first resumed frame retains the paused position");
+    tick(250ms);
+    dotAt(-12, 0, "the resumed indicator advances from the paused position");
+    check(bool(h.pauseIndicator.invoke()), "isolate chart frame requests");
+
+    auto barsAt = [&](float complete, float remaining, const char* expectation) {
+        const auto content = test::requireValue(h.chart.content());
+        const float trackWidth = content.size.w - 84.f;
+        std::vector<float> widths;
+        for (const auto& command : content.commands)
+            if (command.kind == DrawingCommandKind::fillRect) widths.push_back(command.rect.w);
+        check(trackWidth > 0 && widths.size() == 2, "chart contains two bars on a nonempty track");
+        check(std::abs(widths[0] - trackWidth * complete) < 0.01f &&
+              std::abs(widths[1] - trackWidth * remaining) < 0.01f, expectation);
+    };
+    struct ChartChange {
+        ButtonHandle button;
+        float start;
+        float halfway;
+        float target;
+        const char* name;
+    };
+    const ChartChange changes[] = {
+        {h.progressZero, 0.5f, 0.25f, 0.f, "0%"},
+        {h.progressFull, 0.f, 0.5f, 1.f, "100%"},
+        {h.progressHalf, 1.f, 0.75f, 0.5f, "50%"},
+    };
+    for (const auto& change : changes) {
+        const std::string context = std::string("chart to ") + change.name;
+        check(bool(change.button.invoke()) && test::requireValue(form.ui.animating()), (context + " requests a frame").c_str());
+        tick(0ms);
+        barsAt(change.start, 1.f - change.start, (context + " starts at the previous value").c_str());
+        tick(150ms);
+        barsAt(change.halfway, 1.f - change.halfway, (context + " reaches the midpoint at 150 ms").c_str());
+        check(test::requireValue(form.ui.animating()), (context + " still requests the terminal frame").c_str());
+        tick(150ms);
+        barsAt(change.target, 1.f - change.target, (context + " settles at 300 ms").c_str());
+        check(!test::requireValue(form.ui.animating()), (context + " leaves no extra frame pending").c_str());
+    }
+
+    check(bool(h.pauseIndicator.invoke()), "enable indicator before testing motion preferences");
+    const auto stationary = indicator().commands;
+    for (const auto preference : {MotionPreference::reduce, MotionPreference::off, MotionPreference::noPreference}) {
+        check(bool(form.ui.simulateSystemMotion(preference)), "change system motion preference");
+        std::string mode = preference == MotionPreference::reduce ? "reduced motion" : "system animations off";
+        if (preference == MotionPreference::noPreference) {
+            auto settings = form.ui.presentation();
+            settings.motion = Motion::off;
+            check(bool(form.ui.setPresentation(settings)), "disable motion in the app");
+            mode = "application animations off";
+        }
         place();
-        check(completedWidth() == 0 && !test::requireValue(form.ui.animating()), "empty endpoint without frames");
-        check(bool(h.progressFull.invoke()), "fill chart");
-        place();
-        check(std::abs(completedWidth() - trackWidth) < 0.01f && !test::requireValue(form.ui.animating()), "full endpoint without frames");
+        check(indicator().commands == stationary, (mode + " preserves the current indicator position").c_str());
+        for (const auto& change : changes) {
+            const std::string context = mode + ", chart to " + change.name;
+            check(bool(change.button.invoke()), (context + " accepts the button action").c_str());
+            place();
+            barsAt(change.target, 1.f - change.target, (context + " draws the endpoint before any frame callback").c_str());
+            check(!test::requireValue(form.ui.animating()), (context + " leaves no animation frame pending").c_str());
+            tick(150ms);
+            barsAt(change.target, 1.f - change.target, (context + " stays at the endpoint").c_str());
+            check(indicator().commands == stationary, (mode + " keeps the enabled indicator stationary").c_str());
+        }
     }
 }
 
@@ -2379,7 +2437,7 @@ void x04GroupConflictsAtEachSizeAndScale() {
             PaintTextProbe actionPaint(detail::access(form.ui), *action, test::requireValue(actionSemantic), *appearance, scale, true);
             detail::componentType(action->kind).paint(actionPaint);
             check(actionPaint.drawn.find(test::requireValue(actionSemantic).name) != std::u16string::npos, (message + " latest paint").c_str());
-            check(bool(latest.invoke()) && !x04::describe(entry.handle)->sourceConflict &&
+            check(bool(latest.invoke()) && !x04::describe(entry.handle).value().sourceConflict &&
                   bool(form.handles.reset.invoke()) && x04::baselineContext(form), (message + " restore").c_str());
         }
     }
@@ -2497,21 +2555,23 @@ void d01TextSurvivesScaleChange() {
         check(initial.find(h.name), "D01 initial field is laid out");
         auto moved = draw(scales.second);
         auto* field = moved.find(h.name);
-        auto* session = host.edit(ids.name);
+        auto session = host.editSnapshot(ids.name);
         check(field && session && session->text == u"ABCDE" && session->selection.anchor == 1 &&
               session->selection.caret == 3 && test::requireValue(h.name.describe()).focused, "D01 scale change preserves text, selection and focus");
         int x = field->caretX(2), y = field->bounds.y + field->textField.editor.y + field->textField.editor.h / 2;
         auto* hit = test::hitAt(moved, x, y);
         check(hit && hit->id == ids.name && moved.textOffset(h.name, x) == 2, "D01 scaled field hits the expected caret position");
         check(bool(host.pointerDown(hit->id)) && bool(host.select(hit->id, moved.textOffset(h.name, x), moved.textOffset(h.name, x))) &&
-              bool(host.pointerUp(hit->id)) && session->selection.anchor == 2 && session->selection.caret == 2,
+              bool(host.pointerUp(hit->id)), "D01 pointer placement succeeds");
+        session = host.editSnapshot(ids.name);
+        check(session && session->selection.anchor == 2 && session->selection.caret == 2,
               "D01 pointer placement selects the expected caret");
 
         h.name.select(1, 3);
         check(bool(host.compositionUpdate(u"xy", 1)), "D01 composition starts");
         draw(scales.first);
         moved = draw(scales.second);
-        field = moved.find(h.name); session = host.edit(ids.name);
+        field = moved.find(h.name); session = host.editSnapshot(ids.name);
         check(field && session && session->composing && session->preedit == u"xy" && session->preeditCaret == 1 &&
               session->selection.anchor == 1 && session->selection.caret == 3 && test::requireValue(h.name.describe()).focused,
               "D01 composition and focus survive scale change");
@@ -2796,11 +2856,11 @@ void v03ResetRestoresTheTemporarySourceAndKeepsOtherPages() {
     auto oldSource = h.dialogTemporary;
     h.dialogTemporary.invoke(); h.dialogTemporary.remove(); h.dialogConfirm.invoke();
     h.progressFull.invoke();
-    check(form.progress() == 100 && form.dialogConfirmations() == 1 && !oldSource.describe(),
+    check(form.progress() == 100 && form.dialogConfirmations() == 1 && oldSource.describe().status == Status::notFound,
           "The confirmed result and removed temporary source precede reset");
     h.resetV03.invoke();
     check(form.progress() == 50 && form.dialogConfirmations() == 0 && test::requireValue(h.dialogResult.describe()).value.find(u"No result") != std::u16string::npos &&
-          h.dialogTemporary.describe() && !oldSource.describe(), "Reset restores the initial model and creates a fresh temporary source");
+          h.dialogTemporary.describe() && oldSource.describe().status == Status::notFound, "Reset restores the initial model and creates a fresh temporary source");
     h.tabs.activate({"v01"});
     check(test::requireValue(h.name.draft()) == u"Retained V01 draft", "Resetting V03 preserves the V01 draft");
 }
@@ -3052,146 +3112,165 @@ void presentationCombinationMatrix() {
     }, [](bool ok, const std::string& message) { check(ok, message.c_str()); });
 }
 
+void setUpEditFormCase(const Appearance& caseAppearance, editForm::Ids (*caseIds)(), Density density) {
+    appearance = &caseAppearance;
+    ids = caseIds();
+    behaviorDensity = density;
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"Showcase drawing motion", showcaseDrawingMotion},
-        {"MX01 presentation matrix", presentationCombinationMatrix},
-        {"PS01 presentation settings", presentationSettingsAreAtomic},
-        {"PS size scaling", presentationSizeScalesExplicitAndDefaultText},
-        {"PS02-04 reflow", presentationReflowPreservesEditAndPopup},
-        {"PS unfocused field anchor", unfocusedFieldPreservesVisibleCharacter},
-        {"PS03 font reflow", fontSwitchReflowsActiveComposition},
-        {"PS05-06 reflow", presentationReflowKeepsTooltipAndModal},
-        {"PS07 scroll anchor", ps07ListAnchorSurvivesSizeChange},
-        {"PS08 large text", ps08LargeTextWrapsWithoutOverlap},
-        {"PV02 theme geometry", themeSwitchPreservesShowcaseGeometry},
-        {"PV01 palette contrast", themeVariantsHaveAccessiblePalettes},
-        {"DN01 V01 layout", compactShowcaseHasSmallerNonoverlappingLayout},
-        {"DN02 compact targets", compactTargetsMeetMinimumHeight},
-        {"DN01 compact field reflows", compactDensityReflowsFields},
-        {"V04 compact checkbox", v04CompactCheckboxAppliesDensity},
-
-        {"V04 justify comparison", v04JustifyComparisonFollowsItsDropdowns},
-        {"V04 size slider", v04SliderUpdatesGlobalTextSize},
-        {"V04 font selection", v04FontChoiceAppliesAndReportsFallback},
-        {"V04 installed catalog and fallback", v04CatalogFontCanBeSelectedAndReset},
-        {"N01 long field label and error", longFieldLabelAndErrorKeepTheirAssociation},
-        {"N03 radio boundaries in each appearance", radioBoundariesUnderTheAppearance},
-        {"N04 slider boundaries in each appearance", sliderNonDivisibleUnderTheAppearance},
-        {"N05 disabled tabs in each appearance", disabledTabsUnderTheAppearance},
-        {"X01 keyboard journey", keyboardCompletesTheThreePageJourney},
-        {"X05 page reset and rerun", resetsReproduceCasesAndPreserveOtherPages},
-        {"X04 name conflict has a field cue", x04NameConflictIsDrawnAtField},
-        {"X04 name read-only at each size and scale", x04NameReadOnlySizeScale},
-        {"X04 executing inventory at each size and scale", x04ExecutingInventoryAtEachSizeAndScale},
-        {"X04 fixed placements fit each client", x04FixedPlacementsFitEachClient},
-        {"X04 clipped inventory at each size and scale", x04ClippedInventoryAtEachSizeAndScale},
-        {"X04 error inventory at each size and scale", [] { x04ErrorInventoryAtEachSizeAndScale(); }},
-        {"X04 scrollable text inventory", x04ScrollableTextInventory},
-        {"Dark focus inventory", darkFocusInventory},
-        {"F72 nothing drawn before input", focusVisibility::nothingIsDrawnBeforeAnyInput},
-        {"F72 tab after pointer draws", focusVisibility::tabAfterPointerDrawsIt},
-        {"F72 keys open, chords do not", focusVisibility::everyRealKeyOpensButModifierChordsDoNot},
-        {"F72 lone Alt and a menu-closing F10 do not show it", focusVisibility::aLoneAltOrAMenuClosingF10DoesNotShowTheIndicator},
-        {"F72 pointer hides, wheel does not",focusVisibility::pointerHidesEverywhereButWheelDoesNot},
-        {"F72 programmatic focus keeps state", focusVisibility::programmaticFocusKeepsTheCurrentState},
-        {"F72 text field exception", focusVisibility::editableTextAlwaysDrawsButReadOnlyFollowsTheRule},
-        {"F72 multi-line text field", focusVisibility::multilineTextFollowsTheTextFieldRule},
-        {"F72 system keyboard cues", focusVisibility::systemSettingForcesDisplayAndFollowsChanges},
-        {"F72 always mode", focusVisibility::alwaysModeForcesDisplayAndRevertsLive},
-        {"F72 tooltip after click", focusVisibility::tooltipWaitsForKeyboardAfterAClick},
-        {"F72 slider ring", focusVisibility::sliderFocusIsARingAroundTheTitleAndTheTrack},
-        {"F72 slider thumb after pointer", focusVisibility::sliderThumbStaysNormalAfterPointerUse},
-        {"Dark error inventory", [] { x04ErrorInventoryAtEachSizeAndScale(true); }},
-        {"Dark disabled inventory", [] { x04DisabledInventoryAtEachSizeAndScale(true); }},
-        {"Dark selected inventory", [] { x04SelectedInventoryAtEachSizeAndScale(true); }},
-        {"X04 candidate inventory at each size and scale", x04CandidateInventoryAtEachSizeAndScale},
-        {"X04 search read-only at each size and scale", x04SearchReadOnlyAtEachSizeAndScale},
-        {"X04 modal inventory at each size and scale", x04ModalInventoryAtEachSizeAndScale},
-        {"X04 tooltip at each size and scale", x04TooltipAtEachSizeAndScale},
-        {"X04 normal inventory at each size and scale", x04NormalInventoryAtEachSizeAndScale},
-        {"X04 disabled inventory at each size and scale", [] { x04DisabledInventoryAtEachSizeAndScale(); }},
-        {"X04 group conflicts at each size and scale", x04GroupConflictsAtEachSizeAndScale},
-        {"X04 selected inventory at each size and scale", [] { x04SelectedInventoryAtEachSizeAndScale(); }},
-        {"X04 hidden inventory at each size and scale", x04HiddenInventoryAtEachSizeAndScale},
-        {"DL02 DL03 state matrix", drawCommandStateMatrix},
-        {"X04 painted text and semantic baseline", visibleTextAgreesWithSemanticsOnEachPage},
-        {"X04 painted state and modal text", paintedStatesAgreeWithSemantics},
-        {"Clipped list bounds paint work", listPaintsOnlyVisibleRows},
-        {"X04 hidden pages and clipped targets", hiddenAndClippedComponentsAreNotVisibleOrAdmitted},
-        {"D01 text survives scale change", d01TextSurvivesScaleChange},
-        {"D01 popup survives scale change", d01PopupSurvivesScaleChange},
-        {"X02 popup and scroll size/scale matrix", popupAndScrollMatrix},
-        {"P08 repeated removal and reset storage", repeatedV03RemoveResetKeepsStorageBounded},
-        {"P08 reset and page isolation", v03ResetRestoresTheTemporarySourceAndKeepsOtherPages},
-        {"P06 tooltip layout", tooltipLayoutIsReadableAndPointerTransparent},
-        {"C11 tooltip lifetime and window focus", tooltipWindowModalAndSourceLifetime},
-        {"P05 tooltip pointer visit", tooltipPointerVisitCanRestartAfterEscape},
-        {"P05 tooltip keyboard delay and Escape", tooltipKeyboardDelayAndEscape},
-        {"R24 tooltip resumes after focus returns", tooltipDelayWaitsForFocusAfterRendererRecovery},
-        {"Closed dialog members are hidden", closedDialogMembersAreHiddenAndRejectInput},
-        {"P01 cancel dialog", dialogCancelPreservesProgress},
-        {"P02 P03 modal input and confirm", dialogConfinesInputAndConfirmsOnce},
-        {"P05 pointer focus tooltip", tooltipPointerFocusEndsOnLeave},
-        {"P04 removed opener and Escape", dialogEscapeAndRemovedOpener},
-        {"P04 removed opener and confirm", dialogRemovedOpenerCanConfirm},
-        {"P07 progress display and source", progressDisplaysClampedValuesWithoutChangingTheModel},
-        {"L07 L08 R07 page scopes", pagesKeepIndependentDraftsHistoryAndScroll},
-        {"L01 L02 V02 navigation in each appearance", v02EmptySingleAndNavigation},
-        {"L03 L04 L05 R03 R10 V02 identities", v02IdentityFilterAndDelete},
-        {"N08 R11 V02 neighbors", v02DisabledAndFilteredNeighbors},
-        {"F08 region confirmation and error order", regionIsInTheFormConfirmationGroup},
-        {"F01 five fields apply once", allFiveFieldsApplyOnce},
-        {"G11 checkbox conflict is visible and recoverable", checkboxConflictIsVisibleAndCanUseLatest},
-        {"X04 assembled checkbox conflict and latest action", assembledCheckboxConflictOffersLatest},
-        {"G11 option conflicts are visible and recoverable", optionConflictsAreVisibleAndCanUseLatest},
-        {"G11 volume conflict", volumeConflictOffersLatest},
-        {"F09 volume confirmation", volumeIsAConfirmedFormField},
-        {"F09 checkbox and radio apply together", checkboxAndRadioAreAppliedTogether},
-        {"G11 source updates offer the latest value", sourceUpdatesOfferTheLatestValue},
-        {"SEM02 SEM03 SEM08 showcase tree", semanticShowcaseStatesAndIdentity},
-        {"SEM11 unnamed diagnostic", semanticUnnamedDiagnostic},
-        {"Semantic tree reads registered components", semanticTreeReadsRegisteredComponents},
-        {"Semantic form operations", semanticFormOperations},
-        {"Semantic modal operations", semanticModalOperations},
-        {"Semantic list operations", semanticListOperations},
-        {"Semantic text and thread", semanticTextAndThread},
-        {"Semantic admission priority", semanticAdmissionPriority},
-        {"Semantic renderer failure", semanticRendererFailure},
-        {"Semantic notifications", semanticNotifications},
-        {"Semantic focus driver", semanticFocusDriver},
-        {"Semantic subscriber exception boundary", semanticSubscriberExceptionBoundary},
-        {"Semantic removal notification", semanticRemovalNotification},
-        {"Semantic verb drivers", semanticVerbDrivers},
-        {"Semantic wrong-thread drivers", semanticWrongThreadDrivers},
-        {"Semantic busy and removed drivers", semanticBusyAndRemovedDrivers},
-        {"AC04 initial values, apply and reset", initialValuesApplyAndReset},
-        {"AC05 blank name error follows blur and apply", blankNameErrorFollowsBlurAndApply},
-        {"AC06 apply button starts once", applyButtonStartsOnce},
-        {"AC09 paste, undo and redo never touch the applied result", pasteUndoRedoNeverTouchesApplied},
-        {"AC10 read-only and disabled fixtures restrict and recover", readOnlyAndDisabledFixturesRestrictAndRecover},
-        {"AC11 keyboard reaches every entry and semantics answer", keyboardReachesEveryEntryAndSemanticsAnswer},
-        {"AC12 both appearances give same results", bothAppearancesGiveSameResults},
-    };
-    int failed = 0;
-    for (const auto* each : {&webAppearance(), &materialAppearance()}) {
-        appearance = each;
-        ids = editForm::defaultIds();
-        failed |= test::run(each == &webAppearance() ? "edit_form (web, shipped IDs)" : "edit_form (material, shipped IDs)", cases);
-        ids = alternateIds();
-        failed |= test::run(each == &webAppearance() ? "edit_form (web, alternate IDs)" : "edit_form (material, alternate IDs)", cases);
-    }
-    behaviorDensity = Density::compact;
-    for (const auto* each : {&webAppearance(), &materialAppearance()}) {
-        appearance = each; ids = editForm::defaultIds();
-        const test::Case compactCases[] = {
-            {"DN03 F01", allFiveFieldsApplyOnce},
-            {"DN03 L02", v02EmptySingleAndNavigation},
-            {"DN03 P02", dialogConfinesInputAndConfirmsOnce},
-        };
-        failed |= test::run("compact behavior", compactCases);
-    }
-    return failed;
 }
+
+// Keep the suite names used by CTest while initializing every case independently.
+#define ISODUO_EDIT_FORM_CASE(name, body) \
+    TEST(edit_form_web_shipped, name) { \
+        setUpEditFormCase(webAppearance(), editForm::defaultIds, Density::standard); \
+        body; \
+    } \
+    TEST(edit_form_web_alternate, name) { \
+        setUpEditFormCase(webAppearance(), alternateIds, Density::standard); \
+        body; \
+    } \
+    TEST(edit_form_material_shipped, name) { \
+        setUpEditFormCase(materialAppearance(), editForm::defaultIds, Density::standard); \
+        body; \
+    } \
+    TEST(edit_form_material_alternate, name) { \
+        setUpEditFormCase(materialAppearance(), alternateIds, Density::standard); \
+        body; \
+    }
+
+ISODUO_EDIT_FORM_CASE(Showcase_drawing_motion, showcaseDrawingMotion())
+ISODUO_EDIT_FORM_CASE(MX01_presentation_matrix, presentationCombinationMatrix())
+ISODUO_EDIT_FORM_CASE(PS01_presentation_settings, presentationSettingsAreAtomic())
+ISODUO_EDIT_FORM_CASE(PS_size_scaling, presentationSizeScalesExplicitAndDefaultText())
+ISODUO_EDIT_FORM_CASE(PS02_04_reflow, presentationReflowPreservesEditAndPopup())
+ISODUO_EDIT_FORM_CASE(PS_unfocused_field_anchor, unfocusedFieldPreservesVisibleCharacter())
+ISODUO_EDIT_FORM_CASE(PS03_font_reflow, fontSwitchReflowsActiveComposition())
+ISODUO_EDIT_FORM_CASE(PS05_06_reflow, presentationReflowKeepsTooltipAndModal())
+ISODUO_EDIT_FORM_CASE(PS07_scroll_anchor, ps07ListAnchorSurvivesSizeChange())
+ISODUO_EDIT_FORM_CASE(PS08_large_text, ps08LargeTextWrapsWithoutOverlap())
+ISODUO_EDIT_FORM_CASE(PV02_theme_geometry, themeSwitchPreservesShowcaseGeometry())
+ISODUO_EDIT_FORM_CASE(PV01_palette_contrast, themeVariantsHaveAccessiblePalettes())
+ISODUO_EDIT_FORM_CASE(DN01_V01_layout, compactShowcaseHasSmallerNonoverlappingLayout())
+ISODUO_EDIT_FORM_CASE(DN02_compact_targets, compactTargetsMeetMinimumHeight())
+ISODUO_EDIT_FORM_CASE(DN01_compact_field_reflows, compactDensityReflowsFields())
+ISODUO_EDIT_FORM_CASE(V04_compact_checkbox, v04CompactCheckboxAppliesDensity())
+ISODUO_EDIT_FORM_CASE(V04_justify_comparison, v04JustifyComparisonFollowsItsDropdowns())
+ISODUO_EDIT_FORM_CASE(V04_size_slider, v04SliderUpdatesGlobalTextSize())
+ISODUO_EDIT_FORM_CASE(V04_font_selection, v04FontChoiceAppliesAndReportsFallback())
+ISODUO_EDIT_FORM_CASE(V04_installed_catalog_and_fallback, v04CatalogFontCanBeSelectedAndReset())
+ISODUO_EDIT_FORM_CASE(N01_long_field_label_and_error, longFieldLabelAndErrorKeepTheirAssociation())
+ISODUO_EDIT_FORM_CASE(N03_radio_boundaries_in_each_appearance, radioBoundariesUnderTheAppearance())
+ISODUO_EDIT_FORM_CASE(N04_slider_boundaries_in_each_appearance, sliderNonDivisibleUnderTheAppearance())
+ISODUO_EDIT_FORM_CASE(N05_disabled_tabs_in_each_appearance, disabledTabsUnderTheAppearance())
+ISODUO_EDIT_FORM_CASE(X01_keyboard_journey, keyboardCompletesTheThreePageJourney())
+ISODUO_EDIT_FORM_CASE(X05_page_reset_and_rerun, resetsReproduceCasesAndPreserveOtherPages())
+ISODUO_EDIT_FORM_CASE(X04_name_conflict_has_a_field_cue, x04NameConflictIsDrawnAtField())
+ISODUO_EDIT_FORM_CASE(X04_name_read_only_at_each_size_and_scale, x04NameReadOnlySizeScale())
+ISODUO_EDIT_FORM_CASE(X04_executing_inventory_at_each_size_and_scale, x04ExecutingInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_fixed_placements_fit_each_client, x04FixedPlacementsFitEachClient())
+ISODUO_EDIT_FORM_CASE(X04_clipped_inventory_at_each_size_and_scale, x04ClippedInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_error_inventory_at_each_size_and_scale, x04ErrorInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_scrollable_text_inventory, x04ScrollableTextInventory())
+ISODUO_EDIT_FORM_CASE(Dark_focus_inventory, darkFocusInventory())
+ISODUO_EDIT_FORM_CASE(F72_nothing_drawn_before_input, focusVisibility::nothingIsDrawnBeforeAnyInput())
+ISODUO_EDIT_FORM_CASE(F72_tab_after_pointer_draws, focusVisibility::tabAfterPointerDrawsIt())
+ISODUO_EDIT_FORM_CASE(F72_keys_open_chords_do_not, focusVisibility::everyRealKeyOpensButModifierChordsDoNot())
+ISODUO_EDIT_FORM_CASE(F72_lone_Alt_and_a_menu_closing_F10_do_not_show_it, focusVisibility::aLoneAltOrAMenuClosingF10DoesNotShowTheIndicator())
+ISODUO_EDIT_FORM_CASE(F72_pointer_hides_wheel_does_not, focusVisibility::pointerHidesEverywhereButWheelDoesNot())
+ISODUO_EDIT_FORM_CASE(F72_programmatic_focus_keeps_state, focusVisibility::programmaticFocusKeepsTheCurrentState())
+ISODUO_EDIT_FORM_CASE(F72_text_field_exception, focusVisibility::editableTextAlwaysDrawsButReadOnlyFollowsTheRule())
+ISODUO_EDIT_FORM_CASE(F72_multi_line_text_field, focusVisibility::multilineTextFollowsTheTextFieldRule())
+ISODUO_EDIT_FORM_CASE(F72_system_keyboard_cues, focusVisibility::systemSettingForcesDisplayAndFollowsChanges())
+ISODUO_EDIT_FORM_CASE(F72_always_mode, focusVisibility::alwaysModeForcesDisplayAndRevertsLive())
+ISODUO_EDIT_FORM_CASE(F72_tooltip_after_click, focusVisibility::tooltipWaitsForKeyboardAfterAClick())
+ISODUO_EDIT_FORM_CASE(F72_slider_ring, focusVisibility::sliderFocusIsARingAroundTheTitleAndTheTrack())
+ISODUO_EDIT_FORM_CASE(F72_slider_thumb_after_pointer, focusVisibility::sliderThumbStaysNormalAfterPointerUse())
+ISODUO_EDIT_FORM_CASE(Dark_error_inventory, x04ErrorInventoryAtEachSizeAndScale(true))
+ISODUO_EDIT_FORM_CASE(Dark_disabled_inventory, x04DisabledInventoryAtEachSizeAndScale(true))
+ISODUO_EDIT_FORM_CASE(Dark_selected_inventory, x04SelectedInventoryAtEachSizeAndScale(true))
+ISODUO_EDIT_FORM_CASE(X04_candidate_inventory_at_each_size_and_scale, x04CandidateInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_search_read_only_at_each_size_and_scale, x04SearchReadOnlyAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_modal_inventory_at_each_size_and_scale, x04ModalInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_tooltip_at_each_size_and_scale, x04TooltipAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_normal_inventory_at_each_size_and_scale, x04NormalInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_disabled_inventory_at_each_size_and_scale, x04DisabledInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_group_conflicts_at_each_size_and_scale, x04GroupConflictsAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_selected_inventory_at_each_size_and_scale, x04SelectedInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(X04_hidden_inventory_at_each_size_and_scale, x04HiddenInventoryAtEachSizeAndScale())
+ISODUO_EDIT_FORM_CASE(DL02_DL03_state_matrix, drawCommandStateMatrix())
+ISODUO_EDIT_FORM_CASE(X04_painted_text_and_semantic_baseline, visibleTextAgreesWithSemanticsOnEachPage())
+ISODUO_EDIT_FORM_CASE(X04_painted_state_and_modal_text, paintedStatesAgreeWithSemantics())
+ISODUO_EDIT_FORM_CASE(Clipped_list_bounds_paint_work, listPaintsOnlyVisibleRows())
+ISODUO_EDIT_FORM_CASE(X04_hidden_pages_and_clipped_targets, hiddenAndClippedComponentsAreNotVisibleOrAdmitted())
+ISODUO_EDIT_FORM_CASE(D01_text_survives_scale_change, d01TextSurvivesScaleChange())
+ISODUO_EDIT_FORM_CASE(D01_popup_survives_scale_change, d01PopupSurvivesScaleChange())
+ISODUO_EDIT_FORM_CASE(X02_popup_and_scroll_size_scale_matrix, popupAndScrollMatrix())
+ISODUO_EDIT_FORM_CASE(P08_repeated_removal_and_reset_storage, repeatedV03RemoveResetKeepsStorageBounded())
+ISODUO_EDIT_FORM_CASE(P08_reset_and_page_isolation, v03ResetRestoresTheTemporarySourceAndKeepsOtherPages())
+ISODUO_EDIT_FORM_CASE(P06_tooltip_layout, tooltipLayoutIsReadableAndPointerTransparent())
+ISODUO_EDIT_FORM_CASE(C11_tooltip_lifetime_and_window_focus, tooltipWindowModalAndSourceLifetime())
+ISODUO_EDIT_FORM_CASE(P05_tooltip_pointer_visit, tooltipPointerVisitCanRestartAfterEscape())
+ISODUO_EDIT_FORM_CASE(P05_tooltip_keyboard_delay_and_Escape, tooltipKeyboardDelayAndEscape())
+ISODUO_EDIT_FORM_CASE(R24_tooltip_resumes_after_focus_returns, tooltipDelayWaitsForFocusAfterRendererRecovery())
+ISODUO_EDIT_FORM_CASE(Closed_dialog_members_are_hidden, closedDialogMembersAreHiddenAndRejectInput())
+ISODUO_EDIT_FORM_CASE(P01_cancel_dialog, dialogCancelPreservesProgress())
+ISODUO_EDIT_FORM_CASE(P02_P03_modal_input_and_confirm, dialogConfinesInputAndConfirmsOnce())
+ISODUO_EDIT_FORM_CASE(P05_pointer_focus_tooltip, tooltipPointerFocusEndsOnLeave())
+ISODUO_EDIT_FORM_CASE(P04_removed_opener_and_Escape, dialogEscapeAndRemovedOpener())
+ISODUO_EDIT_FORM_CASE(P04_removed_opener_and_confirm, dialogRemovedOpenerCanConfirm())
+ISODUO_EDIT_FORM_CASE(P07_progress_display_and_source, progressDisplaysClampedValuesWithoutChangingTheModel())
+ISODUO_EDIT_FORM_CASE(L07_L08_R07_page_scopes, pagesKeepIndependentDraftsHistoryAndScroll())
+ISODUO_EDIT_FORM_CASE(L01_L02_V02_navigation_in_each_appearance, v02EmptySingleAndNavigation())
+ISODUO_EDIT_FORM_CASE(L03_L04_L05_R03_R10_V02_identities, v02IdentityFilterAndDelete())
+ISODUO_EDIT_FORM_CASE(N08_R11_V02_neighbors, v02DisabledAndFilteredNeighbors())
+ISODUO_EDIT_FORM_CASE(F08_region_confirmation_and_error_order, regionIsInTheFormConfirmationGroup())
+ISODUO_EDIT_FORM_CASE(F01_five_fields_apply_once, allFiveFieldsApplyOnce())
+ISODUO_EDIT_FORM_CASE(G11_checkbox_conflict_is_visible_and_recoverable, checkboxConflictIsVisibleAndCanUseLatest())
+ISODUO_EDIT_FORM_CASE(X04_assembled_checkbox_conflict_and_latest_action, assembledCheckboxConflictOffersLatest())
+ISODUO_EDIT_FORM_CASE(G11_option_conflicts_are_visible_and_recoverable, optionConflictsAreVisibleAndCanUseLatest())
+ISODUO_EDIT_FORM_CASE(G11_volume_conflict, volumeConflictOffersLatest())
+ISODUO_EDIT_FORM_CASE(F09_volume_confirmation, volumeIsAConfirmedFormField())
+ISODUO_EDIT_FORM_CASE(F09_checkbox_and_radio_apply_together, checkboxAndRadioAreAppliedTogether())
+ISODUO_EDIT_FORM_CASE(G11_source_updates_offer_the_latest_value, sourceUpdatesOfferTheLatestValue())
+ISODUO_EDIT_FORM_CASE(SEM02_SEM03_SEM08_showcase_tree, semanticShowcaseStatesAndIdentity())
+ISODUO_EDIT_FORM_CASE(SEM11_unnamed_diagnostic, semanticUnnamedDiagnostic())
+ISODUO_EDIT_FORM_CASE(Semantic_tree_reads_registered_components, semanticTreeReadsRegisteredComponents())
+ISODUO_EDIT_FORM_CASE(Semantic_form_operations, semanticFormOperations())
+ISODUO_EDIT_FORM_CASE(Semantic_modal_operations, semanticModalOperations())
+ISODUO_EDIT_FORM_CASE(Semantic_list_operations, semanticListOperations())
+ISODUO_EDIT_FORM_CASE(Semantic_text_and_thread, semanticTextAndThread())
+ISODUO_EDIT_FORM_CASE(Semantic_admission_priority, semanticAdmissionPriority())
+ISODUO_EDIT_FORM_CASE(Semantic_renderer_failure, semanticRendererFailure())
+ISODUO_EDIT_FORM_CASE(Semantic_notifications, semanticNotifications())
+ISODUO_EDIT_FORM_CASE(Semantic_focus_driver, semanticFocusDriver())
+ISODUO_EDIT_FORM_CASE(Semantic_subscriber_exception_boundary, semanticSubscriberExceptionBoundary())
+ISODUO_EDIT_FORM_CASE(Semantic_removal_notification, semanticRemovalNotification())
+ISODUO_EDIT_FORM_CASE(Semantic_verb_drivers, semanticVerbDrivers())
+ISODUO_EDIT_FORM_CASE(Semantic_wrong_thread_drivers, semanticWrongThreadDrivers())
+ISODUO_EDIT_FORM_CASE(Semantic_busy_and_removed_drivers, semanticBusyAndRemovedDrivers())
+ISODUO_EDIT_FORM_CASE(AC04_initial_values_apply_and_reset, initialValuesApplyAndReset())
+ISODUO_EDIT_FORM_CASE(AC05_blank_name_error_follows_blur_and_apply, blankNameErrorFollowsBlurAndApply())
+ISODUO_EDIT_FORM_CASE(AC06_apply_button_starts_once, applyButtonStartsOnce())
+ISODUO_EDIT_FORM_CASE(AC09_paste_undo_and_redo_never_touch_the_applied_result, pasteUndoRedoNeverTouchesApplied())
+ISODUO_EDIT_FORM_CASE(AC10_read_only_and_disabled_fixtures_restrict_and_recover, readOnlyAndDisabledFixturesRestrictAndRecover())
+ISODUO_EDIT_FORM_CASE(AC11_keyboard_reaches_every_entry_and_semantics_answer, keyboardReachesEveryEntryAndSemanticsAnswer())
+ISODUO_EDIT_FORM_CASE(AC12_both_appearances_give_same_results, bothAppearancesGiveSameResults())
+
+#undef ISODUO_EDIT_FORM_CASE
+
+#define ISODUO_COMPACT_EDIT_FORM_CASE(name, body) \
+    TEST(edit_form_web_compact, name) { \
+        setUpEditFormCase(webAppearance(), editForm::defaultIds, Density::compact); \
+        body(); \
+    } \
+    TEST(edit_form_material_compact, name) { \
+        setUpEditFormCase(materialAppearance(), editForm::defaultIds, Density::compact); \
+        body(); \
+    }
+
+ISODUO_COMPACT_EDIT_FORM_CASE(DN03_F01, allFiveFieldsApplyOnce)
+ISODUO_COMPACT_EDIT_FORM_CASE(DN03_L02, v02EmptySingleAndNavigation)
+ISODUO_COMPACT_EDIT_FORM_CASE(DN03_P02, dialogConfinesInputAndConfirmsOnce)
+
+#undef ISODUO_COMPACT_EDIT_FORM_CASE

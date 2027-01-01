@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "axe_windows_host.hpp"
 #include "desktop_host.hpp"
 #include "edit_form.hpp"
 #include "core_internal.hpp"
@@ -30,6 +31,7 @@ LRESULT CALLBACK testProc(HWND window, UINT msg, WPARAM w, LPARAM l) {
     if (msg == WM_GETOBJECT && static_cast<LONG>(l) == UiaRootObjectId) ++rootRequests;
     if (msg == WM_APP + 80) {
         switch (w) {
+        case 76: return static_cast<LRESULT>(activeForm->handles.pauseIndicator.invoke().status);
         case 75: return static_cast<LRESULT>(activeForm->handles.chart.enable(l != 0).status);
         case 2: return static_cast<LRESULT>(activeForm->handles.tabs.activate({"v03"}).status);
         case 3: return static_cast<LRESULT>(activeForm->handles.dialogTemporary.remove().status);
@@ -68,13 +70,13 @@ LRESULT CALLBACK testProc(HWND window, UINT msg, WPARAM w, LPARAM l) {
             switch (l) {
             case 0: return name && !test::requireValue(name).hidden && region && !test::requireValue(region).expanded;
             case 1: return name && !test::requireValue(name).hidden && region && test::requireValue(region).expanded;
-            case 2: return item20 && !test::requireValue(item20).hidden && !item21;
+            case 2: return item20 && !test::requireValue(item20).hidden && item21.status == isoduo::Status::notFound;
             case 3: return progress && !test::requireValue(progress).hidden && dialog && !test::requireValue(dialog);
             case 4: return progress && !test::requireValue(progress).hidden && dialog && test::requireValue(dialog);
             default: return 0;
             }
         }
-        case 30: { auto e = isoduo::detail::access(activeForm->ui).edit("form.name"); return e && e->composing ? 1 : 0; }
+        case 30: { auto e = isoduo::detail::access(activeForm->ui).editSnapshot("form.name"); return e && e->composing ? 1 : 0; }
         case 31: return static_cast<LRESULT>(activeForm->handles.name.setValue(u"UIA baseline").status);
         case 34: {
             auto focused = activeForm->handles.region.focus(); if (!focused) return static_cast<LRESULT>(focused.status);
@@ -183,7 +185,8 @@ int wmain(int argc, wchar_t** argv) {
         if (argc > 2 && std::wstring_view(argv[2]) == L"--accessibility-enabled") options.platformAccessibilityEnabled = true;
         options.title = u"Isoduo UIA test host";
         isoduo::detail::RendererTestHooks hooks;
-        isoduo::detail::DesktopHost host(form.ui, appearance, [&] { return form.page(); }, form.scroll, options, false, true, &hooks);
+        const DWORD launcher = axeLauncher(argc, argv);
+        isoduo::detail::DesktopHost host(form.ui, appearance, [&] { return form.page(); }, form.scroll, options, false, launcher == 0, &hooks);
         if (!unhandled) host.onRendererFailure([](const isoduo::RendererFailure&) {});
         if (probeUnobserved) {
             form.ui.semantics().dispatchEvents();
@@ -196,7 +199,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         activeForm = &form; activeHost = &host; activeHooks = &hooks;
         originalProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(host.window(), GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(testProc)));
-        ShowWindow(host.window(), SW_SHOWNOACTIVATE); UpdateWindow(host.window());
+        showAxeHost(host.window(), launcher);
         if (argc > 2 && std::wstring_view(argv[2]) == L"--accessibility-disabled") companionWindow = host.window();
         if (argc > 2 && std::wstring_view(argv[2]) == L"--accessibility-mixed") {
             std::thread([material] {
@@ -206,6 +209,7 @@ int wmain(int argc, wchar_t** argv) {
             }).detach();
         }
         const int result = host.run();
+        returnAxeForeground(host.window(), launcher);
         return host.rendererFailed() ? static_cast<int>(isoduo::Status::rendererFailed) : result;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -1,4 +1,5 @@
-﻿#include "isoduo/core.hpp"
+﻿#include <gtest/gtest.h>
+#include "isoduo/core.hpp"
 #include "isoduo/layout.hpp"
 #include "isoduo/semantics.hpp"
 #include "core_internal.hpp"
@@ -388,6 +389,183 @@ void confirmationLosesRemovedDraftsAndDissolves() {
     apply.enable(true);
     check(bool(apply.bind([&] { ++batches; return Result{}; })) && bool(apply.invoke()) && batches == 2, "The former confirmation button can be rebound");
 }
+void confirmationButtonRemovalFinishesSubmission() {
+    auto ui = test::createUi();
+    const auto field = test::requireValue(ui->addTextField({.id = "field"}));
+    const auto apply = test::requireValue(ui->addButton({.id = "apply"}));
+    check(bool(field.connectSource({[] { return std::u16string(u"Original"); }, test::ignoreNotifications})),
+          "Connect the read source");
+    auto capture = std::make_shared<int>(0);
+    std::weak_ptr<int> lifetime = capture;
+    int submissions = 0;
+    check(bool(ui->connectConfirmation(apply, {field}, [&, capture](const auto& changes) {
+        ++submissions;
+        check(changes.size() == 1, "Submit the field once");
+        const auto& change = std::get<Change<TextFieldHandle>>(changes.front());
+        check(change.field == field && change.value == u"Draft" && change.origin == u"Original",
+              "Submit the draft and its origin");
+        check(bool(apply.remove()), "Remove the confirmation button during submission");
+        check(apply.describe().status == Status::notFound && apply.invoke().status == Status::notFound,
+              "The removed button immediately refuses queries and invocations");
+        check(apply.bind([] { return Result{}; }).status == Status::notFound,
+              "The removed button refuses a new action");
+        check(!lifetime.expired(), "The callback survives until the submission finishes");
+        return ConfirmationResult{{Status::invalidValue, u"Form rejected"}, {{field, u"Field rejected"}}};
+    })), "Connect the confirmation group");
+    capture.reset();
+    check(bool(field.setValue(u"Draft")), "Edit the field before submitting");
+    const auto result = apply.invoke();
+    check(result.status == Status::invalidValue && result.message == u"Form rejected" && submissions == 1,
+          "The in-flight invocation returns the application result exactly once");
+    const auto snapshot = test::requireValue(field.describe());
+    check(snapshot.error == u"Field rejected", "The surviving field receives the submission error");
+    check(apply.describe().status == Status::notFound && lifetime.expired(),
+          "Safe cleanup leaves the button removed and releases its callback");
+}
+
+void recreatedConfirmationButtonHasIndependentSubmission() {
+    auto ui = test::createUi();
+    const auto field = test::requireValue(ui->addTextField({.id = "field"}));
+    const auto original = test::requireValue(ui->addButton({.id = "apply"}));
+    check(bool(field.connectSource({[] { return std::u16string(u"Original"); }, test::ignoreNotifications})),
+          "Connect the field's read source");
+
+    auto originalCapture = std::make_shared<int>(0);
+    std::weak_ptr<int> originalLifetime = originalCapture;
+    check(bool(ui->connectConfirmation(original, {field}, [originalCapture](const auto&) {
+        ++*originalCapture;
+        return ConfirmationResult{};
+    })), "Connect the original Apply");
+    originalCapture.reset();
+    check(bool(field.setValue(u"Draft")), "Edit the field before replacing Apply");
+    check(bool(original.remove()) && originalLifetime.expired(), "Removing Apply releases its callback");
+
+    const auto replacement = test::requireValue(ui->addButton({.id = "apply"}));
+    int submissions = 0;
+    auto replacementCapture = std::make_shared<int>(0);
+    std::weak_ptr<int> replacementLifetime = replacementCapture;
+    check(bool(ui->connectConfirmation(replacement, {field}, [&, replacementCapture](const auto& changes) {
+        submissions = ++*replacementCapture;
+        check(changes.size() == 1, "Submit the reused field once");
+        const auto& change = std::get<Change<TextFieldHandle>>(changes.front());
+        check(change.field == field && change.value == u"Draft" && change.origin == u"Original",
+              "The replacement submits the surviving draft and origin");
+        return ConfirmationResult{};
+    })), "Connect the replacement Apply to the surviving field");
+    replacementCapture.reset();
+    check(original.invoke().status == Status::notFound && submissions == 0,
+          "The stale Apply handle refuses invocation");
+    check(!replacementLifetime.expired() && bool(replacement.invoke()) && submissions == 1,
+          "Only the replacement invokes its callback");
+    check(bool(replacement.remove()) && replacementLifetime.expired(),
+          "Removing the replacement releases its own callback");
+}
+
+void confirmationDissolutionPreservesSurvivingFields() {
+    std::u16string model = u"Initial";
+    std::function<void()> sourceChanged;
+    auto ui = test::createUi();
+    const auto draft = test::requireValue(ui->addTextField({.id = "draft"}));
+    const auto follower = test::requireValue(ui->addTextField({.id = "follower"}));
+    const auto apply = test::requireValue(ui->addButton({.id = "apply"}));
+    const auto next = test::requireValue(ui->addButton({.id = "next"}));
+    check(bool(draft.connectSource({[] { return std::u16string(u"Original"); }, test::ignoreNotifications})),
+          "Connect the draft field's read source");
+    check(bool(follower.connectSource({[&] { return model; }, [&](auto notify) {
+        sourceChanged = std::move(notify);
+        return [&] { sourceChanged = {}; };
+    }})), "Connect the following field's read source");
+    const auto accept = [](const auto&) { return ConfirmationResult{}; };
+    check(bool(ui->connectConfirmation(apply, {draft, follower}, accept)), "Connect both fields to Apply");
+    check(bool(draft.setValue(u"Pending")) && bool(apply.remove()), "Dissolve the group with a pending draft");
+    check(draft.setValue(u"Unwired").status == Status::invalidValue &&
+          follower.setValue(u"Unwired").status == Status::invalidValue,
+          "Both fields require an explicit write timing after dissolution");
+    check(test::requireValue(draft.draft()) == u"Pending", "Dissolution and the refused edit preserve the draft");
+    check(bool(sourceChanged), "The following field stays subscribed");
+    model = u"Updated";
+    sourceChanged();
+    check(test::requireValue(follower.draft()) == u"Updated", "A clean field still follows its read source");
+
+    check(ui->connectConfirmation(next, {draft, follower, draft}, accept).status == Status::invalidValue,
+          "Reject a registration with a duplicate after two eligible members");
+    check(next.invoke().status == Status::notSupported, "The rejected registration leaves the button without an action");
+    std::optional<Change<TextFieldHandle>> groupChange;
+    check(bool(ui->connectConfirmation(next, {draft}, [&](const auto& changes) {
+        check(changes.size() == 1, "Submit only the reconnected group member");
+        groupChange = std::get<Change<TextFieldHandle>>(changes.front());
+        return ConfirmationResult{};
+    })), "The former draft member and the button are reusable");
+    std::optional<Change<TextFieldHandle>> standaloneChange;
+    check(bool(follower.connectImmediate([&](const Change<TextFieldHandle>& change) {
+        standaloneChange = change;
+        return Result{};
+    })), "The other former member can connect a standalone write");
+    check(bool(next.invoke()) && groupChange && groupChange->field == draft &&
+          groupChange->value == u"Pending" && groupChange->origin == u"Original",
+          "The new group submits the draft and origin preserved across dissolution");
+    check(bool(follower.setValue(u"Standalone")) && standaloneChange && standaloneChange->field == follower &&
+          standaloneChange->value == u"Standalone" && standaloneChange->origin == u"Updated",
+          "The standalone write starts from the source update received after dissolution");
+}
+
+void confirmationGroupsAreIndependentAcrossEnvironments() {
+    auto firstUi = test::createUi();
+    auto secondUi = test::createUi();
+    const auto firstField = test::requireValue(firstUi->addTextField({.id = "field"}));
+    const auto secondField = test::requireValue(secondUi->addTextField({.id = "field"}));
+    const auto firstApply = test::requireValue(firstUi->addButton({.id = "apply"}));
+    const auto secondApply = test::requireValue(secondUi->addButton({.id = "apply"}));
+    auto secondSemantics = secondUi->semantics();
+    const auto admitsInvoke = [](Ui& ui) {
+        const auto node = test::requireValue(ui.semantics().get({"apply"}));
+        return std::ranges::find(node.verbs, Verb::invoke) != node.verbs.end();
+    };
+    check(bool(firstField.connectSource({[] { return std::u16string(u"First source"); }, test::ignoreNotifications})),
+          "Connect the first environment's read source");
+    check(bool(secondField.connectSource({[] { return std::u16string(u"Second source"); }, test::ignoreNotifications})),
+          "Connect the second environment's read source");
+    int firstSubmissions = 0;
+    int secondSubmissions = 0;
+    check(bool(secondUi->connectConfirmation(secondApply, {secondField}, [&](const auto& changes) {
+        ++secondSubmissions;
+        check(changes.size() == 1, "The second environment submits one field");
+        const auto& change = std::get<Change<TextFieldHandle>>(changes.front());
+        check(change.field == secondField && change.value == u"Second draft" &&
+              change.origin == (secondSubmissions == 1 ? u"Second source" : u"Second draft"),
+              "The second environment submits its own draft and origin");
+        return ConfirmationResult{{Status::ok, u"Second accepted"}, {}};
+    })), "Register the second environment's group");
+    check(!admitsInvoke(*firstUi) && admitsInvoke(*secondUi) &&
+          firstField.setValue(u"Unwired").status == Status::invalidValue,
+          "Registration in the second environment leaves the first button and field unwired");
+    check(bool(firstUi->connectConfirmation(firstApply, {firstField}, [&](const auto& changes) {
+        ++firstSubmissions;
+        check(changes.size() == 1, "The first environment submits one field");
+        const auto& change = std::get<Change<TextFieldHandle>>(changes.front());
+        check(change.field == firstField && change.value == u"First draft" && change.origin == u"First source",
+              "The first environment submits its own draft and origin");
+        return ConfirmationResult{{Status::invalidValue, u"First refused"}, {{firstField, u"First error"}}};
+    })), "Register an independent group with identical identifiers");
+    check(bool(firstField.setValue(u"First draft")) && bool(secondField.setValue(u"Second draft")), "Edit both fields");
+    const auto rejected = firstApply.invoke();
+    check(rejected.status == Status::invalidValue && rejected.message == u"First refused" &&
+          firstSubmissions == 1 && secondSubmissions == 0,
+          "Invoking the first button only submits the first group");
+    check(test::requireValue(firstField.describe()).error == u"First error" &&
+          test::requireValue(secondField.describe()).error.empty(), "The error stays in the first environment");
+    const auto accepted = secondSemantics.perform({"apply"}, Verb::invoke);
+    check(accepted.status == Status::ok && accepted.message == u"Second accepted" && secondSubmissions == 1,
+          "The second button remains available through the semantic action");
+    check(bool(firstField.remove()) && firstApply.invoke().status == Status::notSupported &&
+          !admitsInvoke(*firstUi) && admitsInvoke(*secondUi),
+          "Removing the first environment's last member dissolves its group");
+    const auto after = secondSemantics.perform({"apply"}, Verb::invoke);
+    check(after.status == Status::ok && after.message == u"Second accepted" &&
+          firstSubmissions == 1 && secondSubmissions == 2,
+          "The second group's semantic action still submits its member after the first group dissolves");
+}
+
 void removalDiscardsCompositionAndSkipsBlur() {
     for (bool rich : {false, true}) {
         auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -488,7 +666,7 @@ void retainedFramesRejectRemovedScrollRegions() {
                 for (int i = 0; i < 30; ++i) items.push_back({{std::to_string(i)}, u"Option"});
                 if (view == View::list) return test::requireValue(ui.addList({.id = "scrolling"}, items));
                 auto dropdown = test::requireValue(ui.addDropdown({.id = "scrolling", .label = u"Dropdown"}, items));
-                dropdown.connectSource({[] { return std::optional<OptionValue>{{"0"}}; }, [](std::function<void()>) { return [] {}; }});
+                dropdown.connectSource({[] { return std::optional<OptionValue>{{"0"}}; }, test::ignoreNotifications});
                 dropdown.connectConfirmed([](const auto&) { return Result{}; });
                 check(bool(dropdown.open()), "The scrolling dropdown opens");
                 return dropdown;
@@ -638,6 +816,40 @@ void listSubscribeRequestingRemovalSkipsTheRead() {
     check(bool(connected) && reads == 0, "A list whose subscribe asked for removal is not read");
     check(cancellations == 1 && list.describe().status == Status::notFound, "The list is removed and disconnected");
 }
+
+void sliderRemovalDistinguishesValidationFromTheSubscribedRead() {
+    for (const bool duringValidation : {true, false}) {
+        int reads = 0, subscriptions = 0, cancellations = 0;
+        int repaints = 0, afterRemoval = -1, atCancel = -1;
+        auto owner = test::createUi();
+        detail::access(*owner).onInvalidate([&] { ++repaints; });
+        const auto slider = test::requireValue(owner->addSlider({.id = "slider"}, {0, 10, 1}));
+        const Source<int> source{
+            [&] {
+                if (++reads == (duringValidation ? 1 : 2)) {
+                    check(bool(slider.remove()), "The slider accepts removal inside its source read");
+                    afterRemoval = repaints;
+                }
+                return 5;
+            },
+            [&](std::function<void()>) {
+                ++subscriptions;
+                return std::function<void()>([&] { ++cancellations; atCancel = repaints; });
+            }};
+        const auto connected = slider.connectSource(source);
+        check(slider.describe().status == Status::notFound, "The slider is gone when connection returns");
+        check(cancellations == (duringValidation ? 0 : 1), "Removal cancels before the connection returns");
+        if (!duringValidation) check(atCancel == afterRemoval, "The retired source does not repaint before cancellation");
+        owner.reset();
+        if (duringValidation) {
+            check(connected.status == Status::notFound && reads == 1 && subscriptions == 0 && cancellations == 0,
+                  "Removal during validation prevents subscription");
+        } else {
+            check(connected.status == Status::ok && reads == 2 && subscriptions == 1 && cancellations == 1,
+                  "Removal during the subscribed read keeps the connection result and cancels once");
+        }
+    }
+}
 // An operation's semantic capture runs snapshot readers, which are application code. A creation one of them makes
 // under the id of a creation already in progress is refused, so no instance, and none of its subscriptions, is lost.
 void creationDuringTheCaptureCannotTakeTheIdInProgress() {
@@ -734,6 +946,29 @@ void pageMemberRemovedDuringTheCaptureFailsTheCreation() {
                          : "Tabs whose member the capture removed are refused");
         check(bool(ui.addLabel({.id = "pages", .label = u"Free"})), "The refused creation leaves its id free");
     }
+}
+void addingPageMemberRechecksTheOriginal() {
+    const auto exercise = [](auto create) {
+        CaptureAction world;
+        auto& ui = world.ui;
+        const auto pages = create(ui);
+        const auto member = test::requireValue(ui.addButton({.id = "member", .label = u"Member"}));
+        world.action = [&] { check(bool(member.remove()), "Capture removes the proposed member"); };
+        check(pages.addMember({"two"}, member).status == Status::invalidValue &&
+              member.describe().status == Status::notFound && !ui.stopReason(),
+              "The page refuses the retired member");
+        const auto snapshot = test::requireValue(pages.describe());
+        check(snapshot.candidate == OptionValue{"one"} && snapshot.items.front().selected,
+              "An interrupted addition leaves candidate and active page intact");
+        const auto replacement = test::requireValue(ui.addButton({.id = "member", .label = u"Replacement"}));
+        check(bool(replacement.bind([] { return Result{}; })) && bool(replacement.invoke()),
+              "The replacement starts outside the inactive page");
+        check(bool(pages.addMember({"two"}, replacement)) && replacement.invoke().status == Status::hidden,
+              "The page can explicitly add the replacement");
+    };
+    const std::vector<TabPage> pages{{{"one"}, u"One", true, {}}, {{"two"}, u"Two", true, {}}};
+    exercise([&](Ui& ui) { return test::requireValue(ui.addTabs({.id = "pages"}, pages)); });
+    exercise([&](Ui& ui) { return test::requireValue(ui.addNavigationList({.id = "pages"}, pages, {"one"})); });
 }
 // ---- A source read made for a semantic snapshot runs in no operation, so a removal it makes commits under the reader.
 struct DisturbedRead {
@@ -857,6 +1092,163 @@ void sourceRemovingDuringAPublicRead() {
                           "A removed component answers notFound, and the others still answer");
                 }
 }
+void semanticDescriptionKeepsLiveLabels() {
+    for (bool throughHandle : {true, false}) {
+        auto owner = test::createUi();
+        auto& ui = *owner;
+        const auto field = test::requireValue(ui.addTextField({.id = "field", .label = u"Fallback"}));
+        const auto first = test::requireValue(ui.addLabel({.id = "z-name", .value = u"Original name", .target = "field",
+                                                           .labelKind = LabelKind::name}));
+        const auto second = test::requireValue(ui.addLabel({.id = "a-description", .target = "field",
+                                                            .labelKind = LabelKind::description}));
+        bool armed = false;
+        int reads = 0;
+        check(bool(second.connectSource({[&] {
+            if (std::exchange(armed, false)) {
+                ++reads;
+                check(bool(first.remove()), "A later label removes the visited name label");
+                check(bool(field.readOnly(true)), "The surviving field becomes read-only");
+            }
+            return std::u16string(u"Description");
+        }, test::ignoreNotifications})), "Connect the description source");
+        const auto initial = test::requireValue(field.describe());
+        check(initial.labels == std::vector<Id>{"z-name", "a-description"}, "Labels follow declaration order");
+        armed = true;
+        if (throughHandle) {
+            const auto snapshot = test::requireValue(field.describe());
+            check(snapshot.name == u"Fallback" && snapshot.labels == std::vector<Id>{"a-description"} &&
+                  snapshot.readOnly, "The handle describes the surviving relationships and admission");
+        } else {
+            const auto node = test::requireValue(ui.semantics().get({"field"}));
+            check(node.name == u"Fallback" && node.labelledBy.empty() && node.readOnly,
+                  "The semantic node describes the surviving relationships and admission");
+        }
+        check(reads == 1, "The description removes the earlier label once");
+        check(bool(ui.addLabel({.id = "z-name", .value = u"Replacement name", .target = "field",
+                                .labelKind = LabelKind::name})), "Reuse the retired label's identifier");
+        const auto snapshot = test::requireValue(field.describe());
+        const auto node = test::requireValue(ui.semantics().get({"field"}));
+        check(snapshot.labels == std::vector<Id>{"a-description", "z-name"} &&
+              node.labelledBy == std::vector<NodeRef>{{"z-name"}} && node.name == u"Replacement name",
+              "Fresh queries see the replacement relationship in declaration order");
+        check(static_cast<const CommonState&>(node) == static_cast<const CommonState&>(snapshot),
+              "Both snapshots agree on shared fields");
+    }
+}
+void retiredDescriptionSkipsLaterReaders() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto button = test::requireValue(ui.addButton({.id = "button", .label = u"Button"}));
+    const auto name = test::requireValue(ui.addLabel({.id = "name", .target = "button", .labelKind = LabelKind::name}));
+    const auto description = test::requireValue(ui.addLabel({.id = "description", .target = "button",
+                                                             .labelKind = LabelKind::description}));
+    bool armed = false;
+    int reads = 0;
+    check(bool(name.connectSource({[&] {
+        if (std::exchange(armed, false)) check(bool(button.remove()), "The name read retires its target");
+        return std::u16string(u"Name");
+    }, test::ignoreNotifications})), "Connect the name source");
+    check(bool(description.connectSource({[&] { ++reads; return std::u16string(u"Description"); },
+                                           test::ignoreNotifications})), "Connect the description source");
+    int invocations = 0;
+    check(bool(button.bind([&] { ++invocations; return Result{}; })), "Bind the original button");
+    reads = 0;
+    armed = true;
+    check(ui.semantics().perform({"button"}, Verb::invoke).status == Status::notFound && reads == 0 && invocations == 0,
+          "Retirement stops action admission and subsequent description reads");
+}
+void semanticDeliveryKeepsHistoricalInstances() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto tree = ui.semantics();
+    const auto original = test::requireValue(ui.addButton({.id = "button", .label = u"Original"}));
+    const auto old = test::requireValue(tree.get({"button"}));
+    std::vector<std::uint64_t> delivered;
+    int firstSubscriberCalls = 0;
+    Subscription firstSubscriber;
+    ButtonHandle replacement;
+    firstSubscriber = test::requireValue(tree.subscribe([&](const auto& event) {
+        ++firstSubscriberCalls;
+        check(event.kind == SemanticEventKind::propertyChanged && event.property == "enabled" &&
+              event.instance == old.instance, "The first queued change identifies the original button");
+        check(bool(firstSubscriber.reset()), "A subscriber can disconnect itself during delivery");
+        check(bool(replacement.enable(false)), "The subscriber queues a change to the replacement");
+        tree.dispatchEvents();
+        check(delivered.empty(), "Nested dispatch leaves delivery with the outer call");
+    }));
+    const auto secondSubscriber = test::requireValue(tree.subscribe([&](const auto& event) {
+        if (event.ref == NodeRef{"button"} && event.kind == SemanticEventKind::propertyChanged &&
+            event.property == "enabled" && event.instance)
+            delivered.push_back(*event.instance);
+    }));
+    check(bool(original.enable(false)) && bool(original.remove()), "Queue a change and retire its original target");
+    replacement = test::requireValue(ui.addButton({.id = "button", .label = u"Replacement"}));
+    const auto fresh = test::requireValue(tree.get({"button"}));
+    check(fresh.instance != old.instance, "A fresh lookup returns the replacement identity");
+    tree.dispatchEvents();
+    tree.dispatchEvents();
+    check(firstSubscriberCalls == 1 && delivered == std::vector{old.instance, fresh.instance},
+          "The outer dispatcher delivers both identities once in queue order");
+}
+void semanticCaptureKeepsUnvisitedIdentity() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    auto tree = ui.semantics();
+    const auto reader = test::requireValue(ui.addLabel({.id = "z-reader"}));
+    const auto original = test::requireValue(ui.addButton({.id = "a-target", .label = u"Original"}));
+    const auto name = test::requireValue(ui.addLabel({.id = "name", .target = "a-target", .labelKind = LabelKind::name}));
+    check(bool(ui.addTooltip("tip", original, u"Original tip")), "Create an overlay on the original");
+    int untilReplacement = -1;
+    int replacementReads = 0;
+    bool replaced = false;
+    check(bool(reader.connectSource({[&] {
+        if (--untilReplacement == 0) {
+            check(bool(original.remove()), "The after capture retires an unvisited sibling");
+            const auto replacement = test::requireValue(ui.addButton({.id = "a-target", .label = u"Replacement"}));
+            check(bool(ui.addTooltip("tip", replacement, u"Replacement tip")), "Reuse the tooltip ID on the replacement");
+            replaced = true;
+        }
+        return std::u16string(u"Reader");
+    }, test::ignoreNotifications})), "Connect the first declared sibling");
+    check(bool(name.connectSource({[&] {
+        if (replaced) ++replacementReads;
+        return std::u16string(u"Name");
+    }, test::ignoreNotifications})), "Connect the target's name");
+    const auto old = test::requireValue(tree.get({"a-target"}));
+    const auto oldTip = test::requireValue(tree.get({"tip"}));
+    const auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Trigger"}));
+    check(bool(trigger.bind([&] { untilReplacement = 1; return Result{}; })), "Arm the reader between captures");
+    const auto subscription = test::requireValue(tree.subscribe([](const auto&) {}));
+    check(bool(trigger.invoke()) && replaced && !ui.stopReason(), "Replace the sibling in the after capture");
+    // The name label is also a node in its own right, so its own read still runs.
+    check(replacementReads == 1, "The captured child slot never reads the replacement's name");
+    const auto fresh = test::requireValue(tree.get({"a-target"}));
+    check(fresh.instance != old.instance && fresh.name == u"Name" && replacementReads == 2,
+          "A fresh lookup reads the replacement and its identifier-based name");
+    const auto freshTip = test::requireValue(tree.get({"tip"}));
+    check(freshTip.instance != oldTip.instance && freshTip.name == u"Replacement tip",
+          "The replacement tooltip gets a separate instance");
+}
+void semanticHoverRechecksModalAdmission() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto list = test::requireValue(ui.addList({.id = "list", .label = u"List"}, choices));
+    const auto inside = test::requireValue(ui.addButton({.id = "inside", .label = u"Inside"}));
+    const auto outside = test::requireValue(ui.addButton({.id = "outside", .label = u"Outside"}));
+    const auto dialog = test::requireValue(ui.addDialog("dialog", {inside}, inside, outside, [](bool) {}));
+    int trigger = -1;
+    check(bool(list.connectSource({[&] {
+        if (--trigger == 0) check(bool(dialog.open()), "The hover read opens a modal dialog");
+        return std::optional{OptionValue{"a"}};
+    }, test::ignoreNotifications})), "Connect the list source");
+    const NodeRef option{"list", OptionValue{"a"}};
+    trigger = 2;
+    check(ui.semantics().perform(option, Verb::hover).status == Status::blockedByModal,
+          "Hover admission follows the modal state after the required option read");
+    check(!test::requireValue(ui.semantics().hover()), "Blocked hover leaves the target untouched");
+    check(bool(dialog.settle(false)) && bool(ui.semantics().perform(option, Verb::hover)) &&
+          test::requireValue(ui.semantics().hover()) == option, "A fresh hover can reach the option again");
+}
 // A component removed after the capture read its node is still announced, and is not in the snapshot.
 void removalAfterANodeWasCapturedIsAnnounced() {
     int readsPerOperation = 0;
@@ -916,12 +1308,56 @@ public:
         return std::make_unique<FeedState>(feed, component.id);
     }
     void describe(const detail::ComponentRead& c, ComponentSnapshot& snapshot) const override {
-        if (const auto* state = c.state<FeedState>()) snapshot.numericValue = state->seen;
+        c.inspectInstance("Feed: describe", [&](const detail::ComponentRead::Instance& instance, bool) -> Result {
+            if (const auto* state = instance.state<FeedState>()) snapshot.numericValue = state->seen;
+            return {};
+        });
     }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint&) const override {}
 };
 constexpr auto feedKind = static_cast<ComponentKind>(102);
+static_assert(!std::is_constructible_v<detail::ComponentIdentity, Id>);
+static_assert(!std::is_convertible_v<detail::ComponentLookup, detail::ComponentIdentity>);
+static_assert(!std::is_constructible_v<detail::ComponentWrite, detail::ComponentRead>);
+void staleComponentContextCannotRetarget() {
+    auto ui = test::createUi();
+    auto other = test::createUi();
+    auto& state = detail::access(*ui);
+    auto original = test::requireValue(ui->addButton({.id = "target", .label = u"Original"}));
+    auto independent = test::requireValue(other->addButton({.id = "target", .label = u"Independent"}));
+    detail::ComponentWrite context(state, *state.find("target"));
+    test::requireValue(ui->addButton({.id = "unrelated"}));
+    const auto before = context.describe();
+    check(before && before->name == u"Original", "Unrelated insertion preserves the context");
+    auto trigger = test::requireValue(ui->addButton({.id = "trigger"}));
+    trigger.bind([&] {
+        check(bool(original.remove()), "Request removal during a callback");
+        check(context.label() == u"Original", "Pending removal preserves the original record");
+        check(context.available().status == Status::notFound, "Pending removal rejects new work");
+        return Result{};
+    });
+    const auto name = test::requireValue(ui->addLabel({.id = "name", .target = "target", .labelKind = LabelKind::name}));
+    ButtonHandle replacement;
+    bool replaceDuringRead = false;
+    check(bool(name.connectSource({[&] {
+        if (std::exchange(replaceDuringRead, false)) {
+            check(bool(trigger.invoke()), "The nested operation commits removal");
+            replacement = test::requireValue(ui->addButton({.id = "target", .label = u"Replacement"}));
+        }
+        return std::u16string(u"Replacement name");
+    }, test::ignoreNotifications})), "Connect the name label");
+    const auto subscription = test::requireValue(ui->semantics().subscribe([](const SemanticEvent&) {}));
+    replaceDuringRead = true;
+    context.enable(false);
+    check(test::requireValue(ui->semantics().get({"target"})).name == u"Replacement name",
+          "A fresh semantic lookup finds the replacement");
+    check(context.lifetime().expired() && !context.describe(), "The old context cannot read the replacement");
+    check(test::requireValue(replacement.describe()).enabled, "Resuming after semantic capture cannot disable the replacement");
+    context.enable(false);
+    check(test::requireValue(replacement.describe()).enabled, "The old context cannot change the replacement");
+    check(test::requireValue(independent.describe()).enabled, "Equal identifiers in another UI remain independent");
+}
 void registeredTypeStateEndsWithItsComponent() {
     Feed feed;
     FeedType type(feed);
@@ -990,6 +1426,8 @@ void pendingTargetRefusesOwnerWrites() {
         for (const auto& refused : {field.enable(false), field.readOnly(true), field.setTextAlign(TextAlign::right),
                                     field.setError(u"Late"), field.setValue(u"Late")})
             check(refused.status == Status::notFound, "A pending component refuses writes");
+        check(ui.semantics().perform({"field"}, Verb::setValue, std::u16string(u"Late")).status == Status::notFound,
+              "A pending component also refuses semantic writes");
         const auto* record = host.find("field");
         check(record && record->enabled && !record->readOnly && record->textAlign == TextAlign::left,
               "The record kept until the safe point is left unchanged");
@@ -1041,32 +1479,303 @@ void confirmationRemovingAMemberKeepsItsResult() {
     check(changes == 1, "One notification");
     check(shown.empty(), "No error is written to a pending member");
 }
+void confirmedCheckboxRefusalAfterRemoval() {
+    for (bool semantic : {false, true}) {
+        auto owner = test::createUi();
+        auto& ui = *owner;
+        const auto box = test::requireValue(ui.addCheckbox({.id = "box"}));
+        std::function<void()> notify;
+        int reads = 0, cancels = 0, writes = 0, repaints = 0;
+        detail::access(ui).onInvalidate([&] { ++repaints; });
+        const auto cancel = [&] { ++cancels; notify(); };
+        const auto read = [&] { ++reads; return false; };
+        const auto subscribe = [&](std::function<void()> changed) {
+            notify = std::move(changed);
+            return std::function<void()>(cancel);
+        };
+        check(bool(box.connectSource({read, subscribe})), "Connect the original checkbox");
+        check(bool(box.connectConfirmed([&](const Change<CheckboxHandle>& change) {
+            ++writes;
+            check(change.field == box && change.value && !change.origin, "Confirm the original draft and origin");
+            check(bool(box.remove()), "Remove the checkbox during confirmation");
+            return Result{Status::invalidValue, u"Refused"};
+        })), "Connect the confirming writer");
+        check(bool(box.toggle()), "Edit the confirmed checkbox");
+        ChangeCount changes(ui);
+        const auto refused = semantic ? ui.semantics().perform({"box"}, Verb::confirm) : box.confirm();
+        check(refused.status == Status::invalidValue && refused.message == u"Refused" &&
+              writes == 1 && changes.count == 1 && cancels == 1,
+              "The original outcome, notification and cancellation each survive removal");
+        const auto replacement = test::requireValue(ui.addCheckbox({.id = "box"}));
+        const int before = repaints;
+        notify();
+        check(reads == 1 && repaints == before && !test::requireValue(replacement.describe()).invalid,
+              "Late delivery leaves the reused identifier alone");
+    }
+}
+void mixedConfirmationKeepsOriginalBatch() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto box = test::requireValue(ui.addCheckbox({.id = "box"}));
+    const auto radio = test::requireValue(ui.addRadioGroup({.id = "radio"}, choices));
+    const auto slider = test::requireValue(ui.addSlider({.id = "slider"}, {0, 10, 1}));
+    const auto button = test::requireValue(ui.addButton({.id = "apply"}));
+    check(bool(box.connectSource({[] { return false; }, test::ignoreNotifications})), "Connect checkbox");
+    check(bool(radio.connectSource({[] { return std::optional<OptionValue>{{"a"}}; }, test::ignoreNotifications})),
+          "Connect radio group");
+    check(bool(slider.connectSource({[] { return 2; }, test::ignoreNotifications})), "Connect slider");
+    int submits = 0;
+    check(bool(ui.connectConfirmation(button, {slider, box, radio}, [&](const auto& batch) {
+        ++submits;
+        if (submits == 1) {
+            check(batch.size() == 3, "Submit all three members in declaration order");
+            const auto& numeric = std::get<Change<SliderHandle>>(batch.at(0));
+            const auto& checked = std::get<Change<CheckboxHandle>>(batch.at(1));
+            const auto& selected = std::get<Change<RadioGroupHandle>>(batch.at(2));
+            check(numeric.field == slider && numeric.origin == 2 && numeric.value == 6 &&
+                  checked.field == box && !checked.origin && checked.value &&
+                  selected.field == radio && selected.origin == OptionValue{"a"} && selected.value == OptionValue{"b"},
+                  "Deliver the original handles, typed values and origins");
+            check(button.invoke().status == Status::busy, "Reentry cannot submit the batch twice");
+            check(bool(box.remove()), "Remove a batch member during submission");
+            return ConfirmationResult{{Status::invalidValue, u"Refused"}, {{box, u"Retired"}, {radio, u"Choose again"}}};
+        }
+        check(batch.size() == 2 && std::get<Change<SliderHandle>>(batch.at(0)).field == slider &&
+              std::get<Change<RadioGroupHandle>>(batch.at(1)).field == radio,
+              "A later batch includes only the surviving members in order");
+        return ConfirmationResult{};
+    })), "Connect the mixed confirmation group");
+    check(bool(slider.setValue(6)) && bool(box.toggle()) &&
+          bool(ui.semantics().perform({"radio", OptionValue{"b"}}, Verb::select)), "Edit the mixed draft");
+    ChangeCount changes(ui);
+    const auto refused = ui.semantics().perform({"apply"}, Verb::invoke);
+    check(refused.status == Status::invalidValue && refused.message == u"Refused" &&
+          submits == 1 && changes.count == 1, "Report the original refusal exactly once");
+    check(test::requireValue(slider.draft()) == 6 && test::requireValue(radio.draft()) == OptionValue{"b"} &&
+          test::requireValue(radio.describe()).invalid, "Keep survivor drafts and map their errors");
+    const auto replacement = test::requireValue(ui.addCheckbox({.id = "box"}));
+    check(!test::requireValue(replacement.describe()).invalid, "The replacement inherits no error");
+    check(bool(button.invoke()) && submits == 2 && changes.count == 2 &&
+          !test::requireValue(radio.describe()).invalid, "A later acceptance clears the surviving error");
+}
+// A callback that runs during a choice: the capture's source read before anything changes, and the repaint request
+// between the new draft and its write. A dropdown chooses from its open popup. Its Enter key closes the popup first, and
+// that repaint comes before the draft.
+enum class Phase { capture, repaint };
+enum class Revoke { disable, remove, disableOption, readOnly };
+enum class Choice { checkbox, radio, dropdown, slider };
+enum class Via { typed, semantic, key };
+void choiceCallbacksStopTheRemainingMutation() {
+    for (const auto choice : {Choice::checkbox, Choice::radio, Choice::dropdown, Choice::slider})
+        for (const auto phase : {Phase::capture, Phase::repaint})
+            for (const auto revoke : {Revoke::disable, Revoke::remove, Revoke::disableOption, Revoke::readOnly}) {
+                // Only these kinds have options, and only the slider can become read-only.
+                if (revoke == Revoke::disableOption && choice != Choice::radio && choice != Choice::dropdown) continue;
+                if (revoke == Revoke::readOnly && choice != Choice::slider) continue;
+                for (const auto via : {Via::typed, Via::semantic, Via::key}) {
+                    if (via == Via::key && choice != Choice::dropdown) continue;
+                    SCOPED_TRACE(::testing::Message() << "choice " << static_cast<int>(choice) << " phase "
+                        << static_cast<int>(phase) << " revoke " << static_cast<int>(revoke) << " via " << static_cast<int>(via));
+                    auto owner = test::createUi();
+                    auto& ui = *owner;
+                    auto tree = ui.semantics();
+                    int writes = 0;
+                    const auto write = [&](const auto&) { ++writes; return Result{}; };
+                    const auto optionA = [] { return std::optional<OptionValue>{{"a"}}; };
+                    std::function<Result()> disable, discard, disableOption, readOnly, typed, semanticChoice;
+                    std::function<bool(bool drafted)> draftIs;
+                    std::function<bool()> dropdownDraftEmpty;
+                    std::function<void()> prepare = [] {};
+                    if (choice == Choice::checkbox) {
+                        const auto field = test::requireValue(ui.addCheckbox({.id = "field"}));
+                        check(bool(field.connectSource({[] { return false; }, test::ignoreNotifications})) &&
+                              bool(field.connectImmediate(write)), "Connect checkbox");
+                        disable = [=] { return field.enable(false); };
+                        discard = [=] { return field.remove(); };
+                        typed = [=] { return field.toggle(); };
+                        semanticChoice = [&] { return tree.perform({"field"}, Verb::toggle); };
+                        draftIs = [=](bool drafted) { return test::requireValue(field.draft()) == drafted; };
+                    } else if (choice == Choice::radio) {
+                        const auto field = test::requireValue(ui.addRadioGroup({.id = "field"}, choices));
+                        check(bool(field.connectSource({optionA, test::ignoreNotifications})) &&
+                              bool(field.connectImmediate(write)), "Connect radio group");
+                        disable = [=] { return field.enable(false); };
+                        discard = [=] { return field.remove(); };
+                        disableOption = [=] { return field.enableOption({"b"}, false); };
+                        typed = [=] { return field.select({"b"}); };
+                        semanticChoice = [&] { return tree.perform({"field", OptionValue{"b"}}, Verb::select); };
+                        draftIs = [=](bool drafted) {
+                            return test::requireValue(field.draft()) == OptionValue{drafted ? "b" : "a"};
+                        };
+                    } else if (choice == Choice::dropdown) {
+                        const auto field = test::requireValue(ui.addDropdown({.id = "field"}, choices));
+                        check(bool(field.connectSource({optionA, test::ignoreNotifications})) &&
+                              bool(field.connectImmediate(write)), "Connect dropdown");
+                        prepare = [&ui, field] {
+                            check(bool(field.open()) && test::requireValue(field.describe()).expanded &&
+                                  bool(detail::access(ui).keyDown({.key = Key::down})), "Open the popup on the option");
+                        };
+                        disable = [=] { return field.enable(false); };
+                        discard = [=] { return field.remove(); };
+                        disableOption = [=] {
+                            auto items = choices;
+                            items[1].enabled = false;
+                            return field.setItems(items);
+                        };
+                        typed = [=] { return field.select({"b"}); };
+                        semanticChoice = [&] { return tree.perform({"field", OptionValue{"b"}}, Verb::select); };
+                        draftIs = [=](bool drafted) {
+                            return test::requireValue(field.draft()) == OptionValue{drafted ? "b" : "a"};
+                        };
+                        dropdownDraftEmpty = [=] { return !test::requireValue(field.draft()); };
+                    } else {
+                        const auto field = test::requireValue(ui.addSlider({.id = "field"}, {0, 10, 1}));
+                        check(bool(field.connectSource({[] { return 1; }, test::ignoreNotifications})) &&
+                              bool(field.connectImmediate(write)), "Connect slider");
+                        disable = [=] { return field.enable(false); };
+                        discard = [=] { return field.remove(); };
+                        // No handle changes this after creation; the write-back guards it all the same.
+                        readOnly = [&ui] { detail::access(ui).setReadOnly("field", true); return Result{}; };
+                        typed = [=] { return field.setValue(6); };
+                        semanticChoice = [&] { return tree.perform({"field"}, Verb::setValue, 6); };
+                        draftIs = [=](bool drafted) { return test::requireValue(field.draft()) == (drafted ? 6 : 1); };
+                    }
+                    bool armed = false;
+                    const auto change = [&] {
+                        if (!std::exchange(armed, false)) return;
+                        const auto& revocation = revoke == Revoke::disable ? disable
+                            : revoke == Revoke::remove ? discard : revoke == Revoke::readOnly ? readOnly : disableOption;
+                        check(bool(revocation()), "Change admission inside the callback");
+                    };
+                    Subscription events;
+                    if (phase == Phase::capture) {
+                        const auto reader = test::requireValue(ui.addLabel({.id = "reader"}));
+                        check(bool(reader.connectSource([&] { change(); return std::u16string(u"read"); })),
+                              "Connect the reader");
+                        events = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+                    } else {
+                        detail::access(ui).onInvalidate(change);
+                    }
+                    prepare();
+                    armed = true;
+                    const auto result = via == Via::typed ? typed() : via == Via::semantic ? semanticChoice()
+                        : detail::access(ui).keyDown({.key = Key::enter});
+                    EXPECT_FALSE(armed) << "The callback ran";
+                    // A capture before the key takes the focus or the popup's candidate away, so Enter chooses nothing.
+                    const bool nothingToChoose = via == Via::key && phase == Phase::capture;
+                    EXPECT_EQ(result.status, revoke == Revoke::readOnly ? Status::readOnly
+                        : revoke == Revoke::remove || (nothingToChoose && revoke == Revoke::disable) ? Status::notFound
+                        : nothingToChoose ? Status::ok : Status::disabled);
+                    EXPECT_EQ(writes, 0) << "Nothing is written back after the revocation";
+                    // Before the draft changes it stays; a draft already taken stays unwritten. New dropdown items
+                    // clear a draft they disable.
+                    if (revoke == Revoke::remove) continue;
+                    const bool drafted = phase == Phase::repaint && via != Via::key;
+                    if (drafted && choice == Choice::dropdown && revoke == Revoke::disableOption)
+                        EXPECT_TRUE(dropdownDraftEmpty());
+                    else EXPECT_TRUE(draftIs(drafted));
+                }
+            }
+}
 struct ListFixture {
     std::unique_ptr<Ui> owner = test::createUi();
     ListHandle list = test::requireValue(owner->addList({.id = "list", .label = u"List"}, choices));
     std::optional<OptionValue> value{{"a"}};
-    bool removeOnRead = false, removeOnWrite = false;
+    bool removeOnWrite = false;
+    int reads = 0, removeOnRead = 0, disableOnRead = 0;
     int writes = 0;
     ListFixture() {
         check(bool(list.connectSource({[this] {
-            if (removeOnRead) { removeOnRead = false; check(bool(list.remove()), "Removal is accepted inside read"); }
+            ++reads;
+            if (reads == disableOnRead) check(bool(list.enable(false)), "Disable the list inside the required read");
+            if (reads == removeOnRead) check(bool(list.remove()), "Removal is accepted inside read");
             return value;
         }, test::ignoreNotifications})), "Connect the list");
-        check(bool(list.connectImmediate([this](const auto&) {
+        check(bool(list.connectImmediate([this](const auto& change) {
             ++writes;
+            check(change.field == list && change.origin == value, "Write-back identifies the original list and selection");
+            value = change.value;
             if (removeOnWrite) check(bool(list.remove()), "Removal is accepted inside the write-back");
             return Result{};
         })), "Connect the write");
     }
 };
 void listReadRemovingTheListStopsItsWrites() {
-    // A new selection, the current one, and new items that drop the selected one.
-    for (int call = 0; call < 3; ++call) {
-        ListFixture f; ChangeCount changes(*f.owner);
-        f.removeOnRead = true;
-        const auto result = call == 0 ? f.list.select({"b"}) : call == 1 ? f.list.select({"a"}) : f.list.setItems({{{"b"}, u"Beta"}});
+    enum class Call { select, reselect, setItems, semanticSelect, semanticReselect };
+    for (const auto call : {Call::select, Call::reselect, Call::setItems, Call::semanticSelect, Call::semanticReselect}) {
+        ListFixture f;
+        ChangeCount changes(*f.owner);
+        const bool semantic = call == Call::semanticSelect || call == Call::semanticReselect;
+        const int expectedReads = semantic ? 2 : 1;
+        const int before = f.reads;
+        f.removeOnRead = before + expectedReads;
+        const OptionValue row{call == Call::reselect || call == Call::semanticReselect ? "a" : "b"};
+        Result result;
+        if (semantic) result = f.owner->semantics().perform({"list", row}, Verb::select);
+        else if (call == Call::setItems) result = f.list.setItems({{{"b"}, u"Beta"}});
+        else result = f.list.select(row);
         check(result.status == Status::notFound, "A write that was still needed answers notFound");
-        check(f.writes == 0 && changes.count == 0, "Nothing is written back for a removed list");
+        check(f.reads == before + expectedReads && f.writes == 0 && changes.count == 0,
+              "A removed list gets no more reads, writes or notifications");
+    }
+}
+void listSelectionRechecksAdmissionAfterReading() {
+    for (const bool semantic : {false, true}) {
+        ListFixture f;
+        ChangeCount changes(*f.owner);
+        check(bool(f.list.focus()), "Start with the first row as the candidate");
+        const auto select = [&] {
+            return semantic ? f.owner->semantics().perform({"list", OptionValue{"b"}}, Verb::select)
+                            : f.list.select({"b"});
+        };
+        const int expectedReads = semantic ? 2 : 1;
+        const int before = f.reads;
+        f.disableOnRead = before + expectedReads;
+        check(select().status == Status::disabled, "Selection rechecks admission after its required read");
+        check(f.reads == before + expectedReads && f.writes == 0 && changes.count == 0,
+              "Refusing selection neither rereads nor writes nor notifies");
+        check(test::requireValue(f.list.describe()).candidate == OptionValue{"a"}, "Refusal keeps the candidate");
+
+        check(bool(f.list.enable(true)), "Restore admission for an independent selection");
+        const int retryReads = f.reads;
+        check(bool(select()), "The independent selection succeeds");
+        check(f.reads == retryReads + expectedReads && f.writes == 1 && changes.count == 1 &&
+              f.value == OptionValue{"b"}, "The next selection reads once for its write, writes once and notifies once");
+        check(test::requireValue(f.list.describe()).candidate == OptionValue{semantic ? "a" : "b"},
+              "Only the typed selection moves the candidate");
+    }
+}
+void completedListSelectionDoesNotRepaintPendingList() {
+    for (const bool semantic : {false, true}) {
+        ListFixture f;
+        int repaints = 0, changes = 0, repaintsAtChange = -1;
+        detail::access(*f.owner).onInvalidate([&] { ++repaints; });
+        check(bool(f.owner->onChange([&] {
+            ++changes;
+            repaintsAtChange = repaints;
+        })), "Observe the selection's notification");
+        check(bool(f.list.connectImmediate([&](const Change<ListHandle>& change) {
+            ++f.writes;
+            check(change.field == f.list && change.origin == OptionValue{"a"} &&
+                  change.value == OptionValue{"b"}, "The original list and the live origin reach the writer");
+            f.value = change.value;
+            check(bool(f.list.remove()), "Remove the list during its write");
+            check(f.list.select({"a"}).status == Status::notFound, "Pending removal rejects reentrant selection");
+            return Result{Status::ok, u"Saved"};
+        })), "Install a writer that removes the target");
+        const int before = f.reads;
+        const auto result = semantic ? f.owner->semantics().perform({"list", OptionValue{"b"}}, Verb::select)
+                                     : f.list.select({"b"});
+        check(result.status == Status::ok && result.message == u"Saved", "The completed writer's result stands");
+        check(f.reads == before + (semantic ? 2 : 1) && f.writes == 1 && changes == 1,
+              "Selection performs one required origin read, one write and one notification");
+        check(repaintsAtChange == 0 && repaints == 1, "Only removal repaints after the completed write");
+        const auto replacement = test::requireValue(f.owner->addList({.id = "list", .label = u"Replacement"}, choices));
+        repaints = 0;
+        check(f.list.select({"b"}).status == Status::notFound && repaints == 0,
+              "A stale handle cannot repaint a replacement using its identifier");
+        check(!test::requireValue(replacement.describe()).candidate && changes == 1,
+              "The replacement starts without a candidate and receives no stale notification");
     }
 }
 void listWriteRemovingTheList() {
@@ -1074,12 +1783,13 @@ void listWriteRemovingTheList() {
         ListFixture f; ChangeCount changes(*f.owner);
         f.removeOnWrite = true;
         check(bool(f.list.select({"b"})), "The selection was written: its result stands");
-        check(f.writes == 1 && changes.count == 1, "One write and one notification");
+        check(f.writes == 1 && f.value == OptionValue{"b"} && changes.count == 1, "One selection write and one notification");
     }
-    ListFixture f;
+    ListFixture f; ChangeCount changes(*f.owner);
     f.removeOnWrite = true;
-    check(f.list.setItems({{{"b"}, u"Beta"}}).status == Status::notFound && f.writes == 1,
+    check(f.list.setItems({{{"b"}, u"Beta"}}).status == Status::notFound,
           "Clearing the selection was only a step: the items were never replaced");
+    check(f.writes == 1 && !f.value && changes.count == 1, "The completed clear writes and notifies exactly once");
 }
 struct RemovingClipboard final : Clipboard {
     std::function<void()> onWrite, onRead;
@@ -1106,6 +1816,23 @@ void clipboardRemovingTheFieldStopsTheEdit() {
         host.setClipboard(nullptr);
     }
 }
+void menuRowWriteRemovesItsList() {
+    ListFixture fixture;
+    auto& ui = *fixture.owner;
+    check(bool(ui.addContextMenu(fixture.list, {{.id = "run", .label = u"Run"}})), "Attach a list menu");
+    int opened = 0;
+    const auto subscription = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& event) {
+        if (event.kind == SemanticEventKind::menuOpened) ++opened;
+    }));
+    fixture.removeOnWrite = true;
+    const auto result = ui.openContextMenu(fixture.list, MenuPosition{8, 8}, OptionValue{"b"});
+    ui.semantics().dispatchEvents();
+    check(result.status == Status::notFound && fixture.writes == 1 && fixture.value == OptionValue{"b"},
+          "The row write completes once, and the opening reports the retired target");
+    check(opened == 0 && !test::requireValue(ui.contextMenuOpen()) &&
+          ui.semantics().get({test::requireValue(menuNodeId("list"))}).status == Status::notFound,
+          "The interrupted opening creates no menu or open event");
+}
 void menuOpeningWhoseTargetIsRemovedAnswersNotFound() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
     RemovingClipboard clipboard;
@@ -1131,6 +1858,23 @@ void focusTargetRemovedByTheCompositionWriteBack() {
     check(next.focus().status == Status::notFound, "The focus cannot move to a removed component");
     check(std::find(moves.begin(), moves.end(), "next") == moves.end(), "The removed component never takes the focus");
 }
+void focusTargetDisabledByTheCompositionWriteBack() {
+    auto ui = test::createUi();
+    detail::HostClaim claim(*ui);
+    auto field = test::requireValue(ui->addTextField({.id = "field"}));
+    auto next = test::requireValue(ui->addButton({.id = "next"}));
+    int writes = 0;
+    check(bool(field.connectSource({[] { return std::u16string(); }, test::ignoreNotifications})), "Connect the source");
+    check(bool(field.connectImmediate([&](const auto&) {
+        ++writes;
+        check(bool(next.enable(false)), "Disable the destination inside the write-back");
+        return Result{};
+    })), "Connect the write");
+    check(bool(field.focus()) && bool(claim.state().compositionUpdate(u"x", 1)), "Compose");
+    check(next.focus().status == Status::disabled, "Focus rechecks the surviving destination after write-back");
+    check(claim.state().focused() == "field" && writes == 1, "The original focus and completed write are preserved");
+    check(bool(next.enable(true)) && bool(next.focus()) && writes == 1, "A fresh focus succeeds without another write");
+}
 // Taking the focus runs the blur callback of the component that had it; these operations still have something to
 // write afterwards.
 void blurRemovingTheTargetStopsWhatFollows() {
@@ -1153,6 +1897,51 @@ void blurRemovingTheTargetStopsWhatFollows() {
         // Taking the focus was all the last one had to do.
         check(result.status == (call == 2 ? Status::ok : Status::notFound), "What was still to be written answers notFound");
     }
+}
+void blurDisablingTheDropdownPreventsOpening() {
+    for (bool semantic : {false, true}) {
+        auto owner = test::createUi();
+        auto& ui = *owner;
+        const auto other = test::requireValue(ui.addTextField({.id = "other"}));
+        const auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown"}, choices));
+        check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"a"}}; },
+                                           test::ignoreNotifications})), "Connect the dropdown source");
+        int writes = 0;
+        check(bool(dropdown.connectImmediate([&](const auto&) { ++writes; return Result{}; })),
+              "Connect the dropdown writer");
+        check(bool(other.focus()), "Focus the field that will blur");
+        check(bool(other.onBlur([&] {
+            check(bool(dropdown.enable(false)), "Disable the dropdown during blur");
+        })), "Connect the blur callback");
+        const auto opened = semantic ? ui.semantics().perform({"dropdown"}, Verb::open) : dropdown.open();
+        const auto snapshot = test::requireValue(dropdown.describe());
+        check(opened.status == Status::disabled && !snapshot.expanded && !snapshot.candidate && writes == 0,
+              "Opening rechecks dropdown admission after blur");
+    }
+}
+void popupChoiceCompletesWhenItsWriterRemovesTheDropdown() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown"}, choices));
+    check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"a"}}; },
+                                       test::ignoreNotifications})), "Connect the dropdown source");
+    int writes = 0;
+    check(bool(dropdown.connectImmediate([&](const Change<DropdownHandle>& change) {
+        ++writes;
+        check(change.field == dropdown && change.origin == OptionValue{"a"} && change.value == OptionValue{"b"} &&
+              !test::requireValue(dropdown.describe()).expanded, "Close the original popup before the writer runs");
+        check(bool(dropdown.remove()), "Remove the dropdown during its selection write");
+        return Result{Status::ok, u"Saved"};
+    })), "Connect a writer that removes the dropdown");
+    check(bool(ui.semantics().perform({"dropdown"}, Verb::open)), "Open the original popup");
+    auto& host = detail::access(ui);
+    check(bool(host.keyDown({.key = Key::down})), "Move the popup candidate");
+    ChangeCount changes(ui);
+    const auto chosen = host.keyDown({.key = Key::enter});
+    check(chosen.status == Status::ok && chosen.message == u"Saved" && writes == 1 && changes.count == 1 &&
+          dropdown.describe().status == Status::notFound, "Finish the original selection once");
+    (void)host.keyDown({.key = Key::enter});
+    check(writes == 1 && changes.count == 1, "Later input cannot repeat the retired selection");
 }
 void relayoutRemovingTheFieldStopsTheCaret() {
     for (Key key : {Key::home, Key::up}) {
@@ -1255,21 +2044,34 @@ void dispatchDuringACommitLeavesTheRestToIt() {
     auto waiting = test::requireValue(ui.addTextField({.id = "waiting", .label = u"Waiting"}));
     auto retiring = test::requireValue(ui.addTextField({.id = "retiring", .label = u"Retiring"}));
     auto trigger = test::requireValue(ui.addButton({.id = "trigger", .label = u"Remove"}));
+    auto later = test::requireValue(ui.addButton({.id = "later", .label = u"Later"}));
     bool waited = false;
+    bool laterWaited = false;
+    std::vector<Id> cancellations;
     Status written = Status::ok;
+    Status queued = Status::failed;
+    const Source<std::u16string> waitingSource{
+        [] { return std::u16string(u"text"); },
+        [&](std::function<void()>) {
+            return std::function<void()>([&] { cancellations.push_back("waiting"); });
+        }};
+    check(bool(waiting.connectSource(waitingSource)), "Connect the waiting source");
     // Named, because cl.exe 19.44 stops with an internal error when this is written inside the connectSource() call.
     const Source<std::u16string> source{
         [] { return std::u16string(u"text"); },
         [&](std::function<void()>) {
             return std::function<void()>([&] {
+                cancellations.push_back("retiring");
                 ui.semantics().dispatchEvents();
                 waited = host.find("waiting") != nullptr;
                 written = retiring.enable(false).status;
+                queued = later.remove().status;
+                laterWaited = host.find("later") != nullptr;
+                cancellations.push_back("returning");
             });
         }};
     check(bool(retiring.connectSource(source)), "Connect the source");
     auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
-    test::requireValue(ui.addButton({.id = "later", .label = u"Later"}));
     check(bool(trigger.bind([&] {
         check(bool(waiting.remove()) && bool(retiring.remove()), "Both removals are accepted");
         return Result{};
@@ -1277,46 +2079,470 @@ void dispatchDuringACommitLeavesTheRestToIt() {
     check(bool(trigger.invoke()) && !ui.stopReason(), "The action runs");
     check(waited, "A dispatch during the commit does not commit inside it");
     check(written == Status::notFound, "The component being removed still refuses writes");
-    check(!host.find("waiting") && !host.find("retiring"), "Both components are removed");
+    check(queued == Status::ok && laterWaited, "A removal requested during cancellation waits for that callback");
+    check(!host.find("waiting") && !host.find("retiring") && !host.find("later"), "The active commit drains all removals");
+    uiOwner.reset();
+    check(cancellations == std::vector<Id>{"retiring", "returning", "waiting"},
+          "The next cancellation waits for the first to return and each source is canceled once");
+}
+// A wheel or thumb request takes the semantic "before" capture, which runs the application's source reads. What a read
+// does there must neither be written to nor hand the scroll to a replacement.
+enum class ScrolledKind { ownedRegion, textField, dropdownPopup, contextMenu };
+enum class DisturbanceKind { removed, replaced, closed, reopened };
+// A scrollable page with a subscriber and a source whose next read runs `duringRead` once.
+struct ScrollWorld {
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
+    test::FakeMeasure measure;
+    ScrollState page;
+    std::function<void()> duringRead;
+    LabelHandle filler = test::requireValue(ui.addLabel({.id = "filler"}));
+    std::optional<Subscription> subscription;
+    ScrollWorld() {
+        check(bool(filler.connectSource(Source<std::u16string>{[this] {
+            if (auto act = std::exchange(duringRead, {})) act();
+            return std::u16string(1000, u'x');
+        }, test::ignoreNotifications})), "The filler reads a source");
+        subscription.emplace(test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {})));
+    }
+    Frame show(const ComponentHandle& subject) {
+        auto content = layout::component(subject);
+        if (const auto* label = std::get_if<LabelHandle>(&subject)) content = layout::verticalText(*label, 100);
+        return arrange(layout::scroll(layout::column({std::move(content), layout::component(filler)})), ui,
+                       webAppearance(), measure, 160, 220, 1, page);
+    }
+};
+ComponentHandle createScrolled(Ui& ui, ScrolledKind subject) {
+    if (subject == ScrolledKind::ownedRegion)
+        return test::requireValue(ui.addLabel({.id = "scrolling", .value = std::u16string(100, u'\u4e00'),
+                                               .writingMode = WritingMode::vertical}));
+    if (subject == ScrolledKind::textField)
+        return test::requireValue(ui.addTextField({.id = "scrolling", .value = u"one\ntwo\nthree\nfour\nfive\nsix",
+                                                   .multiline = true, .visibleLines = 2}));
+    if (subject == ScrolledKind::contextMenu) {
+        auto button = test::requireValue(ui.addButton({.id = "scrolling", .label = u"Menu target"}));
+        std::vector<MenuItem> items;
+        for (int i = 0; i < 30; ++i) items.push_back({.id = "app.item" + std::to_string(i), .label = u"Command"});
+        check(bool(ui.addContextMenu(button, items, MenuMode::replace)) &&
+              bool(ui.openContextMenu(button, MenuPosition{0, 0})), "The scrolling context menu opens");
+        return button;
+    }
+    std::vector<OptionItem> items;
+    for (int i = 0; i < 30; ++i) items.push_back({{std::to_string(i)}, u"Option"});
+    auto dropdown = test::requireValue(ui.addDropdown({.id = "scrolling", .label = u"Dropdown"}, items));
+    check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"0"}}; }, test::ignoreNotifications})) &&
+          bool(dropdown.connectConfirmed([](const auto&) { return Result{}; })) && bool(dropdown.open()), "The scrolling dropdown opens");
+    return dropdown;
+}
+// Where the subject is scrolled to, as a fresh arrangement shows it.
+std::vector<int> scrollPositions(const Frame& frame) {
+    std::vector<int> positions;
+    for (const auto& region : frame.regions) positions.push_back(region.state->offset);
+    for (const auto& item : frame.items) positions.push_back(static_cast<int>(item.view.first));
+    if (const auto* menu = frame.menuPanel()) positions.push_back(menu->menuRows.front().bounds.y);
+    return positions;
+}
+void expectScrollLeavesADisturbedSubjectAlone(ScrolledKind subject, std::initializer_list<DisturbanceKind> disturbances) {
+    for (const auto disturbance : disturbances) {
+        for (const bool thumb : {false, true}) {
+            if (thumb && subject == ScrolledKind::contextMenu) continue;
+            SCOPED_TRACE(testing::Message() << "disturbance " << static_cast<int>(disturbance) << (thumb ? ", scrollTo" : ", wheel"));
+            ScrollWorld world;
+            const auto handle = createScrolled(world.ui, subject);
+            const auto frame = world.show(handle);
+            const auto region = std::find_if(frame.regions.begin(), frame.regions.end(),
+                                             [&](const auto& r) { return r.component == handle; });
+            const bool menu = subject == ScrolledKind::contextMenu;
+            ASSERT_TRUE(menu ? frame.menuPanel() && frame.menuPanel()->menuMaximum > 0
+                             : region != frame.regions.end() && region->maximum > 0);
+            const Rect clip = menu ? frame.menuPanel()->bounds : region->clip;
+            ComponentHandle shown = handle;
+            std::vector<int> before;
+            world.duringRead = [&] {
+                if (disturbance == DisturbanceKind::removed || disturbance == DisturbanceKind::replaced)
+                    check(bool(remove(handle)), "A source read removes the scrolled component");
+                else if (menu) check(bool(world.ui.closeContextMenu()), "A source read closes the menu");
+                else detail::access(world.ui).closePopup();
+                if (disturbance == DisturbanceKind::replaced) shown = createScrolled(world.ui, subject);
+                if (disturbance == DisturbanceKind::reopened) {
+                    if (menu) check(bool(world.ui.openContextMenu(handle, MenuPosition{0, 0})), "A source read reopens the menu");
+                    else check(bool(std::get<DropdownHandle>(handle).open()), "A source read reopens the dropdown");
+                }
+                if (disturbance == DisturbanceKind::replaced || disturbance == DisturbanceKind::reopened)
+                    before = scrollPositions(world.show(shown));
+            };
+            const auto moved = thumb ? frame.scrollTo(world.ui, *region, region->maximum)
+                                     : frame.wheel(world.ui, clip.x + 1, clip.y + 1, -24);
+            EXPECT_FALSE(world.duringRead) << "The request's capture reads the source";
+            ASSERT_TRUE(bool(moved));
+            EXPECT_FALSE(*moved.get()) << "Nothing moved";
+            EXPECT_FALSE(world.ui.stopReason());
+            EXPECT_EQ(world.page.offset, 0) << "The page behind stays put";
+            if (disturbance == DisturbanceKind::replaced || disturbance == DisturbanceKind::reopened)
+                EXPECT_EQ(scrollPositions(world.show(shown)), before) << "What took its place is not scrolled";
+        }
+    }
+}
+// What else the decision to scroll rested on is asked again after the capture.
+void scrollRechecksItsDecisionAfterTheCapture() {
+    enum class ScrollChangeKind { offsetMoved, offsetReachedTheEnd, dialogOpened };
+    for (const auto change : {ScrollChangeKind::offsetMoved, ScrollChangeKind::offsetReachedTheEnd, ScrollChangeKind::dialogOpened}) {
+        SCOPED_TRACE(testing::Message() << "change " << static_cast<int>(change));
+        ScrollWorld world;
+        const auto initial = test::requireValue(world.ui.addButton({.id = "initial", .label = u"Initial"}));
+        const auto fallback = test::requireValue(world.ui.addButton({.id = "fallback", .label = u"Fallback"}));
+        const auto dialog = test::requireValue(world.ui.addDialog("dialog", {initial}, initial, fallback, [](bool) {}));
+        const auto frame = world.show(world.filler);
+        const auto region = std::find_if(frame.regions.begin(), frame.regions.end(),
+                                         [&](const auto& r) { return r.state == &world.page; });
+        ASSERT_TRUE(region != frame.regions.end() && region->maximum > 50);
+        const int maximum = region->maximum;
+        world.duringRead = [&] {
+            if (change == ScrollChangeKind::offsetMoved) world.page.offset = 20;
+            else if (change == ScrollChangeKind::offsetReachedTheEnd) world.page.offset = maximum;
+            else check(bool(dialog.open()), "A source read opens the dialog");
+        };
+        const auto moved = frame.wheel(world.ui, region->clip.x + 1, region->clip.y + 1, -24);
+        EXPECT_FALSE(world.duringRead);
+        ASSERT_TRUE(bool(moved));
+        EXPECT_EQ(*moved.get(), change == ScrollChangeKind::offsetMoved);
+        EXPECT_EQ(world.page.offset, change == ScrollChangeKind::offsetMoved ? 44 : change == ScrollChangeKind::offsetReachedTheEnd ? maximum : 0);
+    }
+    // A drag past a text field's edge scrolls one line from where the read left the field.
+    for (const bool below : {true, false}) {
+        SCOPED_TRACE(below ? "drag below the field" : "drag above the field");
+        ScrollWorld world;
+        const auto field = std::get<TextFieldHandle>(createScrolled(world.ui, ScrolledKind::textField));
+        check(bool(field.setScrollLine(below ? 0 : 4)), "Start at one end");
+        const auto frame = world.show(field);
+        const auto view = frame.find(field)->view;
+        world.duringRead = [&] { check(bool(field.setScrollLine(2)), "A source read scrolls the field"); };
+        const auto moved = frame.selectTo(world.ui, field, view.text.x, below ? view.text.y + view.text.h + 5 : view.text.y - 5);
+        EXPECT_FALSE(world.duringRead);
+        ASSERT_TRUE(bool(moved));
+        EXPECT_TRUE(*moved.get());
+        EXPECT_EQ(test::requireValue(field.scrollLine()), below ? 3u : 1u);
+        // Lines start at 0, 4, 8, 14, 19 and 24, and two are visible.
+        EXPECT_EQ(detail::access(world.ui).editSnapshot("scrolling")->selection.caret, below ? 19u : 4u);
+    }
 }
 }
-int main() {
-    const test::Case cases[] = {
-        {"#104 eight removable kinds", allEightKindsCanBeRemoved},
-        {"every built-in type releases what it holds once", everyBuiltInTypeReleasesWhatItHoldsOnce},
-        {"drawing area callbacks are released with the component", drawingAreaCallbacksAreReleasedWithTheComponent},
-        {"source read requesting removal", sourceReadRequestingRemovalLeavesTheFieldAlone},
-        {"list subscribe requesting removal", listSubscribeRequestingRemovalSkipsTheRead},
-        {"creation during the capture of another", creationDuringTheCaptureCannotTakeTheIdInProgress},
-        {"#311 dialog member removed during the capture", dialogMemberRemovedDuringTheCaptureFailsTheCreation},
-        {"#311 tooltip source removed during the capture", tooltipSourceRemovedDuringTheCaptureFailsTheCreation},
-        {"#311 page member removed during the capture", pageMemberRemovedDuringTheCaptureFailsTheCreation},
-        {"paged state and members in the generic flow", pagedStateEndsWithItsUiAndForgetsRemovedMembers},
-        {"page error marks across removal and ID reuse", pageErrorMarkFollowsTheMembersItHolds},
-        {"#104 confirmation membership removal", confirmationLosesRemovedDraftsAndDissolves},
-        {"#104 composing field removal", removalDiscardsCompositionAndSkipsBlur},
-        {"#104 name label and orphan removal", nameLabelsFallBackAndOrphansReassociate},
-        {"#104 dialog removal protection", dialogReferencesCannotBeRemoved},
-        {"#104 retained frame removal", retainedFramesRejectRemovedScrollRegions},
-        {"registered type state ends with its component", registeredTypeStateEndsWithItsComponent},
-        {"destroying the UI ends registered type subscriptions", destroyingTheUiEndsRegisteredTypeSubscriptions},
-        {"failed unsubscribe at removal stops the UI", failedUnsubscribeAtRemovalStopsTheUi},
-        {"#330 a pending component refuses owner writes", pendingTargetRefusesOwnerWrites},
-        {"#330 a write-back that removes its field keeps its result", writeBackRemovingItsFieldKeepsItsResult},
-        {"#330 a confirmation that removes a member keeps its result", confirmationRemovingAMemberKeepsItsResult},
-        {"#330 a list read that removes the list", listReadRemovingTheListStopsItsWrites},
-        {"#330 a list write-back that removes the list", listWriteRemovingTheList},
-        {"#330 a clipboard call that removes the field", clipboardRemovingTheFieldStopsTheEdit},
-        {"#330 a menu opening whose target is removed", menuOpeningWhoseTargetIsRemovedAnswersNotFound},
-        {"#330 a composition write-back that removes the focus target", focusTargetRemovedByTheCompositionWriteBack},
-        {"#330 a blur callback that removes the target", blurRemovingTheTargetStopsWhatFollows},
-        {"#330 a relayout that removes the field", relayoutRemovingTheFieldStopsTheCaret},
-        {"#336 dispatch while arranging", dispatchWhileArrangingKeepsThePendingRecord},
-        {"#336 dispatch in a nested operation", dispatchInANestedOperationKeepsThePendingRecord},
-        {"#336 dispatch during a commit", dispatchDuringACommitLeavesTheRestToIt},
-        {"#338 a source removing during an event capture", sourceRemovingDuringAnEventCapture},
-        {"#338 a source removing during a public read", sourceRemovingDuringAPublicRead},
-        {"#338 a removal after a node was captured", removalAfterANodeWasCapturedIsAnnounced},
+namespace {
+// Typed and composed text is meant for the field that had the input when the host delivered it: a read during the capture
+// that takes that input away must not leave the text in another field.
+void hostTextStaysOutOfTheFieldAReadGaveTheInputTo() {
+    enum class DeliveryKind { commit, preeditStart, preeditUpdate, typed };
+    enum class InputChangeKind { removed, replaced, focusMoved };
+    for (const auto delivery : {DeliveryKind::commit, DeliveryKind::preeditStart, DeliveryKind::preeditUpdate, DeliveryKind::typed}) {
+        for (const auto change : {InputChangeKind::removed, InputChangeKind::replaced, InputChangeKind::focusMoved}) {
+            SCOPED_TRACE(testing::Message() << "delivery " << static_cast<int>(delivery) << ", change " << static_cast<int>(change));
+            ScrollWorld world;
+            auto& host = detail::access(world.ui);
+            std::vector<std::u16string> written;
+            const auto add = [&](const char* id) {
+                auto field = test::requireValue(world.ui.addTextField({.id = id}));
+                check(bool(field.connectSource({[] { return std::u16string(); }, test::ignoreNotifications})) &&
+                      bool(field.connectImmediate([&](const auto& value) { written.push_back(value.value); return Result{}; })),
+                      "The field takes writes");
+                return field;
+            };
+            const auto first = add("first"), second = add("second");
+            check(bool(first.focus()), "The first field has the input");
+            const bool composing = delivery == DeliveryKind::commit || delivery == DeliveryKind::preeditUpdate;
+            if (composing) check(bool(host.compositionUpdate(u"x", 1)), "Compose");
+            std::optional<TextFieldHandle> taker;
+            std::size_t writtenByTheRead = 0;
+            world.duringRead = [&] {
+                if (change != InputChangeKind::focusMoved) check(bool(first.remove()), "A source read removes the field");
+                taker = change == InputChangeKind::replaced ? add("first") : second;
+                check(bool(taker->focus()), "A source read moves the input");
+                writtenByTheRead = written.size();  // leaving a field commits its preedit
+            };
+            const auto result = delivery == DeliveryKind::commit ? host.compositionCommit(u"late")
+                              : delivery == DeliveryKind::typed ? host.textInput(u"late")
+                                                            : host.compositionUpdate(u"late", 4);
+            EXPECT_FALSE(world.duringRead) << "The delivery's capture reads the source";
+            EXPECT_EQ(result.status, change == InputChangeKind::focusMoved ? Status::busy : Status::notFound);
+            EXPECT_EQ(written.size(), writtenByTheRead) << "The delivery writes nothing";
+            ASSERT_TRUE(taker);
+            const auto edit = host.editSnapshot(change == InputChangeKind::replaced ? "first" : "second");
+            ASSERT_TRUE(edit);
+            EXPECT_TRUE(edit->text.empty());
+            EXPECT_FALSE(edit->composing);
+            EXPECT_FALSE(world.ui.stopReason());
+        }
+    }
+}
+// Typed text goes to the context menu when one is open at delivery, so a read that closes or opens the menu gets neither
+// a typed field nor a run command.
+void typedTextFollowsTheMenuItWasDeliveredTo() {
+    for (const bool openAtDelivery : {true, false}) {
+        SCOPED_TRACE(testing::Message() << "menu open at delivery " << openAtDelivery);
+        ScrollWorld world;
+        auto& host = detail::access(world.ui);
+        int writes = 0, commands = 0;
+        const auto field = test::requireValue(world.ui.addTextField({.id = "field"}));
+        check(bool(field.connectSource({[] { return std::u16string(); }, test::ignoreNotifications})) &&
+              bool(field.connectImmediate([&](const auto&) { ++writes; return Result{}; })), "The field takes writes");
+        const auto button = test::requireValue(world.ui.addButton({.id = "button", .label = u"Menu target"}));
+        check(bool(world.ui.addContextMenu(button, {{.id = "app.run", .label = u"Run", .accessKey = u'r',
+                                                     .action = [&](const auto&) { ++commands; return Result{}; }}},
+                                           MenuMode::replace)), "Attach the menu");
+        check(bool(field.focus()), "The field has the input");
+        const auto open = [&] { check(bool(world.ui.openContextMenu(button, MenuPosition{0, 0})), "The menu opens"); };
+        if (openAtDelivery) open();
+        world.duringRead = [&] {
+            if (openAtDelivery) check(bool(world.ui.closeContextMenu()), "A source read closes the menu");
+            else open();
+        };
+        EXPECT_EQ(host.textInput(u"r").status, Status::notFound);
+        EXPECT_FALSE(world.duringRead);
+        EXPECT_EQ(writes, 0);
+        EXPECT_EQ(commands, 0);
+    }
+}
+// A key is meant for what had the keyboard when it was delivered, as typed text is.
+struct KeyWorld : ScrollWorld {
+    detail::UiState& host = detail::access(ui);
+    int writes = 0, pressed = 0, other = 0;
+    std::optional<TextFieldHandle> field;
+    ButtonHandle press = button("press", pressed), second = button("second", other);
+    DropdownHandle dropdown = test::requireValue(ui.addDropdown({.id = "dropdown", .label = u"Dropdown"}, choices));
+    DialogHandle dialog;
+    KeyWorld() {
+        field = addField();
+        check(bool(dropdown.connectSource({[] { return std::optional<OptionValue>{{"a"}}; }, test::ignoreNotifications})) &&
+              bool(dropdown.connectConfirmed([](const auto&) { return Result{}; })), "The dropdown is connected");
+        const auto accept = test::requireValue(ui.addButton({.id = "accept", .label = u"Accept"}));
+        check(bool(accept.bind([this] { ++other; return Result{}; })), "Bind the dialog's button");
+        dialog = test::requireValue(ui.addDialog("dialog", {accept}, accept, press, [](bool) {}));
+        check(bool(ui.addShortcut({Key::other, u'S', true}, second)) &&
+              bool(ui.addContextMenu(press, {{.id = "app.run", .label = u"Run", .action = [this](const auto&) { ++other; return Result{}; }}},
+                                     MenuMode::replace)), "Attach the shortcut and the menu");
+    }
+    ButtonHandle button(const char* id, int& count) {
+        auto made = test::requireValue(ui.addButton({.id = id, .label = u"Button"}));
+        check(bool(made.bind([&count] { ++count; return Result{}; })), "Bind the button");
+        return made;
+    }
+    TextFieldHandle addField() {
+        auto made = test::requireValue(ui.addTextField({.id = "field"}));
+        check(bool(made.connectSource({[] { return std::u16string(u"ab"); }, test::ignoreNotifications})) &&
+              bool(made.connectImmediate([this](const auto&) { ++writes; return Result{}; })), "The field takes writes");
+        return made;
+    }
+    void openMenu() { check(bool(ui.openContextMenu(press, MenuPosition{0, 0})), "The menu opens"); }
+};
+void keyGoesNowhereWhenAReadTakesItsTarget() {
+    struct Case {
+        const char* name;
+        KeyPress key;
+        Status status;
+        std::function<void(KeyWorld&)> before, read, expect;
     };
-    return test::run("removals", cases);
+    const auto caretAtStart = [](KeyWorld& w) {
+        check(bool(w.field->focus()) && bool(w.host.keyDown({Key::home})), "The field has the keyboard");
+    };
+    const auto onPress = [](KeyWorld& w) { check(bool(w.press.focus()), "The button has the keyboard"); };
+    const auto toSecond = [](KeyWorld& w) { check(bool(w.second.focus()), "A source read moves the focus"); };
+    const auto toField = [](KeyWorld& w) { check(bool(w.field->focus()), "A source read focuses the field"); };
+    const auto untouched = [](KeyWorld& w) { EXPECT_EQ(w.writes + w.pressed + w.other, 0); };
+    const Case cases[] = {
+        {"delete, focus moved", {Key::del}, Status::busy, caretAtStart, toSecond, untouched},
+        {"backspace, field removed", {Key::backspace}, Status::notFound, caretAtStart,
+         [](KeyWorld& w) { check(bool(w.field->remove()), "A source read removes the field"); }, untouched},
+        {"delete, field replaced", {Key::del}, Status::notFound, caretAtStart,
+         [](KeyWorld& w) {
+             check(bool(w.field->remove()), "A source read removes the field");
+             w.field = w.addField();
+             check(bool(w.field->focus()), "and focuses its replacement");
+         }, untouched},
+        {"enter, focus moved", {Key::enter}, Status::busy, onPress, toSecond, untouched},
+        {"space, focus moved", {Key::space}, Status::busy, onPress, toSecond,
+         [](KeyWorld& w) { EXPECT_TRUE(bool(w.host.keyUp(Key::space))); EXPECT_EQ(w.pressed + w.other, 0); }},
+        {"shortcut, focus moved", {Key::other, false, true, false, u'S'}, Status::busy, onPress, toField, untouched},
+        {"tab, focus taken", {Key::tab}, Status::busy, [](KeyWorld&) {}, toField,
+         [](KeyWorld& w) { EXPECT_EQ(w.host.focused(), "field"); }},
+        {"enter, dialog opened", {Key::enter}, Status::busy, onPress,
+         [](KeyWorld& w) { check(bool(w.dialog.open()), "A source read opens the dialog"); }, untouched},
+        {"escape, menu opened", {Key::escape}, Status::notFound, onPress, [](KeyWorld& w) { w.openMenu(); },
+         [](KeyWorld& w) { EXPECT_TRUE(w.host.menuView()); }},
+        {"enter, menu closed", {Key::enter}, Status::notFound, [](KeyWorld& w) { check(bool(w.press.focus()), "Focus"); w.openMenu(); },
+         [](KeyWorld& w) { check(bool(w.ui.closeContextMenu()), "A source read closes the menu"); }, untouched},
+        {"enter, popup closed", {Key::enter}, Status::notFound,
+         [](KeyWorld& w) { check(bool(w.dropdown.focus()) && bool(w.dropdown.open()), "The dropdown is open"); },
+         [](KeyWorld& w) { w.host.closePopup(); }, [](KeyWorld& w) { EXPECT_FALSE(w.host.popupOpen("dropdown")); }},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        KeyWorld world;
+        c.before(world);
+        world.duringRead = [&] { c.read(world); };
+        EXPECT_EQ(world.host.keyDown(c.key).status, c.status);
+        EXPECT_FALSE(world.duringRead) << "The key's capture reads the source";
+        c.expect(world);
+        EXPECT_FALSE(world.ui.stopReason());
+    }
+}
+// Keys that need no focused component keep working when the reads of the capture leave their target alone.
+void keysWithoutAFocusedComponentStillActAfterTheCapture() {
+    KeyWorld world;
+    const auto press = [&](KeyPress key) {
+        world.duringRead = [] {};
+        EXPECT_TRUE(bool(world.host.keyDown(key)));
+        EXPECT_FALSE(world.duringRead) << "The key's capture reads the source";
+    };
+    press({Key::other, false, true, false, u'S'});
+    EXPECT_EQ(world.other, 1) << "A shortcut";
+    press({Key::tab});
+    EXPECT_FALSE(world.host.focused().empty()) << "Tab";
+    check(bool(world.press.focus()), "Focus the menu's target");
+    press({Key::menu});
+    EXPECT_TRUE(world.host.menuView()) << "The menu key";
+    press({Key::escape});
+    EXPECT_FALSE(world.host.menuView()) << "A key of the open menu";
+    check(bool(world.dialog.open()), "Open the dialog");
+    press({Key::escape});
+    EXPECT_FALSE(test::requireValue(world.dialog.isOpen())) << "Escape for a dialog";
+}
+// Releasing Space invokes only the button it armed, whatever the reads of the release's capture do.
+void spaceReleaseStaysWithTheButtonItArmed() {
+    for (const bool removed : {false, true}) {
+        SCOPED_TRACE(removed ? "button removed" : "focus moved");
+        KeyWorld world;
+        // The second button is nothing the dialog refers to, so it can be removed.
+        check(bool(world.second.focus()) && bool(world.host.keyDown({Key::space})), "Space arms the button");
+        world.duringRead = [&] {
+            check(bool(removed ? world.second.remove() : world.press.focus()), "A source read takes the armed button");
+        };
+        EXPECT_TRUE(bool(world.host.keyUp(Key::space)));
+        EXPECT_FALSE(world.duringRead) << "The release's capture reads the source";
+        EXPECT_EQ(world.pressed + world.other, 0);
+    }
+}
+// A dialog closed and opened again during the capture starts at its top: the wheel was meant for the earlier opening.
+void wheelLeavesADialogReopenedByItsCapture() {
+    ScrollWorld world;
+    std::vector<ComponentHandle> members;
+    std::vector<layout::Node> rows;
+    for (int i = 0; i < 12; ++i) {
+        const auto row = test::requireValue(world.ui.addButton({.id = "row" + std::to_string(i), .label = u"Row"}));
+        members.push_back(row);
+        rows.push_back(layout::component(row));
+    }
+    const auto first = std::get<ButtonHandle>(members.front());
+    const auto fallback = test::requireValue(world.ui.addButton({.id = "fallback", .label = u"Fallback"}));
+    const auto dialog = test::requireValue(world.ui.addDialog("dialog", members, first, fallback, [](bool) {}));
+    const auto root = layout::modal(layout::component(world.filler), layout::column(std::move(rows)), dialog);
+    const auto show = [&] { return arrange(root, world.ui, webAppearance(), world.measure, 300, 200, 1, world.page); };
+    check(bool(dialog.open()), "Open the dialog");
+    const auto frame = show();
+    ASSERT_FALSE(frame.regions.empty());
+    ASSERT_TRUE(frame.regions.front().modalContent && frame.regions.front().maximum > 0);
+    world.duringRead = [&] { check(bool(dialog.settle(false)) && bool(dialog.open()), "A source read reopens the dialog"); };
+    const auto moved = frame.wheel(world.ui, frame.modalPanel.x + 1, frame.modalPanel.y + 1, -24);
+    EXPECT_FALSE(world.duringRead) << "The wheel's capture reads the source";
+    ASSERT_TRUE(bool(moved));
+    EXPECT_FALSE(*moved.get());
+    EXPECT_EQ(show().regions.front().state->offset, 0);
+}
+// The pointer can leave while the capture for a hover refresh reads the sources: the position it was at is gone.
+void hoverRefreshForgetsAPointerThatLeftDuringItsCapture() {
+    ScrollWorld world;
+    auto& host = detail::access(world.ui);
+    std::uint64_t now = 0;
+    host.tooltipClock([&] { return now; });
+    host.windowActive(true);
+    const auto button = test::requireValue(world.ui.addButton({.id = "button", .label = u"Hovered"}));
+    const auto tip = test::requireValue(world.ui.addTooltip("tip", button, u"Tip", 100));
+    const auto frame = world.show(button);
+    const auto* placement = detail::findPlacement(frame, "button");
+    ASSERT_TRUE(placement);
+    host.pointerOver(frame, placement->bounds.x + 1, placement->bounds.y + 1, false);
+    world.duringRead = [&] { host.pointerLeft(); };
+    host.hoverRefresh(frame);
+    EXPECT_FALSE(world.duringRead);
+    now = 1000;
+    host.refreshTooltips();
+    EXPECT_FALSE(test::requireValue(tip.visible()));
+    host.tooltipClock({});
+}
+TEST(removals, sliderRemovalDistinguishesValidationFromTheSubscribedRead) { sliderRemovalDistinguishesValidationFromTheSubscribedRead(); }
+TEST(removals, allEightKindsCanBeRemoved) { allEightKindsCanBeRemoved(); }
+TEST(removals, everyBuiltInTypeReleasesWhatItHoldsOnce) { everyBuiltInTypeReleasesWhatItHoldsOnce(); }
+TEST(removals, drawingAreaCallbacksAreReleasedWithTheComponent) { drawingAreaCallbacksAreReleasedWithTheComponent(); }
+TEST(removals, sourceReadRequestingRemovalLeavesTheFieldAlone) { sourceReadRequestingRemovalLeavesTheFieldAlone(); }
+TEST(removals, listSubscribeRequestingRemovalSkipsTheRead) { listSubscribeRequestingRemovalSkipsTheRead(); }
+TEST(removals, choiceCallbacksStopTheRemainingMutation) { choiceCallbacksStopTheRemainingMutation(); }
+TEST(removals, creationDuringTheCaptureCannotTakeTheIdInProgress) { creationDuringTheCaptureCannotTakeTheIdInProgress(); }
+TEST(removals, dialogMemberRemovedDuringTheCaptureFailsTheCreation) { dialogMemberRemovedDuringTheCaptureFailsTheCreation(); }
+TEST(removals, tooltipSourceRemovedDuringTheCaptureFailsTheCreation) { tooltipSourceRemovedDuringTheCaptureFailsTheCreation(); }
+TEST(removals, addingPageMemberRechecksTheOriginal) { addingPageMemberRechecksTheOriginal(); }
+TEST(removals, pageMemberRemovedDuringTheCaptureFailsTheCreation) { pageMemberRemovedDuringTheCaptureFailsTheCreation(); }
+TEST(removals, pagedStateEndsWithItsUiAndForgetsRemovedMembers) { pagedStateEndsWithItsUiAndForgetsRemovedMembers(); }
+TEST(removals, pageErrorMarkFollowsTheMembersItHolds) { pageErrorMarkFollowsTheMembersItHolds(); }
+TEST(removals, confirmationLosesRemovedDraftsAndDissolves) { confirmationLosesRemovedDraftsAndDissolves(); }
+TEST(removals, confirmationButtonRemovalFinishesSubmission) { confirmationButtonRemovalFinishesSubmission(); }
+TEST(removals, confirmationDissolutionPreservesSurvivingFields) { confirmationDissolutionPreservesSurvivingFields(); }
+TEST(removals, confirmationGroupsAreIndependentAcrossEnvironments) { confirmationGroupsAreIndependentAcrossEnvironments(); }
+TEST(removals, recreatedConfirmationButtonHasIndependentSubmission) { recreatedConfirmationButtonHasIndependentSubmission(); }
+TEST(removals, removalDiscardsCompositionAndSkipsBlur) { removalDiscardsCompositionAndSkipsBlur(); }
+TEST(removals, nameLabelsFallBackAndOrphansReassociate) { nameLabelsFallBackAndOrphansReassociate(); }
+TEST(removals, dialogReferencesCannotBeRemoved) { dialogReferencesCannotBeRemoved(); }
+TEST(removals, retainedFramesRejectRemovedScrollRegions) { retainedFramesRejectRemovedScrollRegions(); }
+TEST(removals, registeredTypeStateEndsWithItsComponent) { registeredTypeStateEndsWithItsComponent(); }
+TEST(removals, staleComponentContextCannotRetarget) { staleComponentContextCannotRetarget(); }
+TEST(removals, destroyingTheUiEndsRegisteredTypeSubscriptions) { destroyingTheUiEndsRegisteredTypeSubscriptions(); }
+TEST(removals, failedUnsubscribeAtRemovalStopsTheUi) { failedUnsubscribeAtRemovalStopsTheUi(); }
+TEST(removals, pendingTargetRefusesOwnerWrites) { pendingTargetRefusesOwnerWrites(); }
+TEST(removals, writeBackRemovingItsFieldKeepsItsResult) { writeBackRemovingItsFieldKeepsItsResult(); }
+TEST(removals, confirmationRemovingAMemberKeepsItsResult) { confirmationRemovingAMemberKeepsItsResult(); }
+TEST(removals, confirmedCheckboxRefusalAfterRemoval) { confirmedCheckboxRefusalAfterRemoval(); }
+TEST(removals, mixedConfirmationKeepsOriginalBatch) { mixedConfirmationKeepsOriginalBatch(); }
+TEST(removals, listReadRemovingTheListStopsItsWrites) { listReadRemovingTheListStopsItsWrites(); }
+TEST(removals, listSelectionRechecksAdmissionAfterReading) { listSelectionRechecksAdmissionAfterReading(); }
+TEST(removals, completedListSelectionDoesNotRepaintPendingList) { completedListSelectionDoesNotRepaintPendingList(); }
+TEST(removals, listWriteRemovingTheList) { listWriteRemovingTheList(); }
+TEST(removals, clipboardRemovingTheFieldStopsTheEdit) { clipboardRemovingTheFieldStopsTheEdit(); }
+TEST(removals, menuRowWriteRemovesItsList) { menuRowWriteRemovesItsList(); }
+TEST(removals, menuOpeningWhoseTargetIsRemovedAnswersNotFound) { menuOpeningWhoseTargetIsRemovedAnswersNotFound(); }
+TEST(removals, focusTargetRemovedByTheCompositionWriteBack) { focusTargetRemovedByTheCompositionWriteBack(); }
+TEST(removals, blurRemovingTheTargetStopsWhatFollows) { blurRemovingTheTargetStopsWhatFollows(); }
+TEST(removals, blurDisablingTheDropdownPreventsOpening) { blurDisablingTheDropdownPreventsOpening(); }
+TEST(removals, popupChoiceCompletesWhenItsWriterRemovesTheDropdown) { popupChoiceCompletesWhenItsWriterRemovesTheDropdown(); }
+TEST(removals, relayoutRemovingTheFieldStopsTheCaret) { relayoutRemovingTheFieldStopsTheCaret(); }
+TEST(removals, dispatchWhileArrangingKeepsThePendingRecord) { dispatchWhileArrangingKeepsThePendingRecord(); }
+TEST(removals, dispatchInANestedOperationKeepsThePendingRecord) { dispatchInANestedOperationKeepsThePendingRecord(); }
+TEST(removals, dispatchDuringACommitLeavesTheRestToIt) { dispatchDuringACommitLeavesTheRestToIt(); }
+TEST(removals, sourceRemovingDuringAnEventCapture) { sourceRemovingDuringAnEventCapture(); }
+TEST(removals, sourceRemovingDuringAPublicRead) { sourceRemovingDuringAPublicRead(); }
+TEST(removals, semanticDescriptionKeepsLiveLabels) { semanticDescriptionKeepsLiveLabels(); }
+TEST(removals, retiredDescriptionSkipsLaterReaders) { retiredDescriptionSkipsLaterReaders(); }
+TEST(removals, semanticDeliveryKeepsHistoricalInstances) { semanticDeliveryKeepsHistoricalInstances(); }
+TEST(removals, semanticCaptureKeepsUnvisitedIdentity) { semanticCaptureKeepsUnvisitedIdentity(); }
+TEST(removals, semanticHoverRechecksModalAdmission) { semanticHoverRechecksModalAdmission(); }
+TEST(removals, removalAfterANodeWasCapturedIsAnnounced) { removalAfterANodeWasCapturedIsAnnounced(); }
+TEST(removals, focusTargetDisabledByTheCompositionWriteBack) { focusTargetDisabledByTheCompositionWriteBack(); }
+TEST(removals, scrollLeavesAStateOwnedRegionRetiredByItsCapture) {
+    expectScrollLeavesADisturbedSubjectAlone(ScrolledKind::ownedRegion, {DisturbanceKind::removed, DisturbanceKind::replaced});
+}
+TEST(removals, scrollLeavesATextFieldRetiredByItsCapture) {
+    expectScrollLeavesADisturbedSubjectAlone(ScrolledKind::textField, {DisturbanceKind::removed, DisturbanceKind::replaced});
+}
+TEST(removals, scrollLeavesADropdownPopupRetiredByItsCapture) {
+    expectScrollLeavesADisturbedSubjectAlone(ScrolledKind::dropdownPopup,
+        {DisturbanceKind::removed, DisturbanceKind::replaced, DisturbanceKind::closed, DisturbanceKind::reopened});
+}
+TEST(removals, wheelLeavesAContextMenuClosedByItsCapture) {
+    expectScrollLeavesADisturbedSubjectAlone(ScrolledKind::contextMenu,
+        {DisturbanceKind::removed, DisturbanceKind::replaced, DisturbanceKind::closed, DisturbanceKind::reopened});
+}
+TEST(removals, scrollRechecksItsDecisionAfterTheCapture) { scrollRechecksItsDecisionAfterTheCapture(); }
+TEST(removals, hostTextStaysOutOfTheFieldAReadGaveTheInputTo) { hostTextStaysOutOfTheFieldAReadGaveTheInputTo(); }
+TEST(removals, typedTextFollowsTheMenuItWasDeliveredTo) { typedTextFollowsTheMenuItWasDeliveredTo(); }
+TEST(removals, keyGoesNowhereWhenAReadTakesItsTarget) { keyGoesNowhereWhenAReadTakesItsTarget(); }
+TEST(removals, keysWithoutAFocusedComponentStillActAfterTheCapture) { keysWithoutAFocusedComponentStillActAfterTheCapture(); }
+TEST(removals, spaceReleaseStaysWithTheButtonItArmed) { spaceReleaseStaysWithTheButtonItArmed(); }
+TEST(removals, wheelLeavesADialogReopenedByItsCapture) { wheelLeavesADialogReopenedByItsCapture(); }
+TEST(removals, hoverRefreshForgetsAPointerThatLeftDuringItsCapture) { hoverRefreshForgetsAPointerThatLeftDuringItsCapture(); }
 }

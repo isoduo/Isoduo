@@ -11,18 +11,23 @@ template <> struct TypeModule<ListHandle> {
     struct State final : FieldInstance<ListConnection> {
         std::optional<OptionValue> cursor;
     };
-    static const ListConnection* connection(const ComponentRead& c) {
-        const auto* state = c.state<State>();
-        return state ? &state->connection : nullptr;
+    using Reader = ReadConnection<std::optional<OptionValue>>::Reader;
+
+    template<class Local>
+    static Result inspect(const ComponentRead& c, std::string_view site, Local&& local) {
+        return inspectState<State>(c, site, "Component has no list state", local);
     }
-    // The state of a component known to be a list; a missing one is an internal framework error.
-    static const State& stateOf(const ComponentRead& c) {
-        if (const auto* state = c.state<State>()) return *state;
-        throw std::logic_error("Component has no field state");
+    template<class Local>
+    static Result update(ComponentWrite& c, std::string_view site, Local&& local) {
+        return updateState<State>(c, site, "Component has no list state", local);
     }
-    static State& stateOf(ComponentWrite& c) {
-        if (auto* state = c.state<State>()) return *state;
-        throw std::logic_error("Component has no field state");
+    static Reader reader(const ComponentRead& c, std::string_view site) {
+        Reader reader;
+        inspect(c, site, [&](const State& state, bool) -> Result {
+            reader = state.connection.source.hold();
+            return {};
+        });
+        return reader;
     }
     static auto item(const std::vector<OptionItem>& items, const OptionValue& value) {
         return std::find_if(items.begin(), items.end(), [&](const auto& row) { return row.value == value; });
@@ -34,48 +39,88 @@ template <> struct TypeModule<ListHandle> {
         return Operation{"ListHandle::connectImmediate",
             [&write](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.configurationAccess(); !access) return access;
-                // An installed source is enough: it need not have delivered a value yet.
-                if (!stateOf(c).connection.source.read || !write)
-                    return usage(u"A connected source and a write callback are required");
+                bool connected = false;
+                if (auto access = inspect(c, "ListHandle::connectImmediate", [&](const State& state, bool) -> Result {
+                        connected = bool(state.connection.source);
+                        return {};
+                    }); !access) return access;
+                if (!connected || !write) return usage(u"A connected source and a write callback are required");
                 return {};
             },
-            [&write](ComponentWrite& c) -> Result { stateOf(c).connection.immediate = std::move(write); return {}; }};
+            [&write](ComponentWrite& c) -> Result {
+                // Release the displaced callable outside the borrow.
+                std::shared_ptr<std::function<Result(const Change<ListHandle>&)>> displaced;
+                return update(c, "ListHandle::connectImmediate", [&](State& state) -> Result {
+                    displaced = state.connection.immediate.hold();
+                    state.connection.immediate = std::move(write);
+                    return {};
+                });
+            }};
     }
-    // `value` must not live in the list's own state: the write may change the items and the cursor.
-    static auto select(const OptionValue& value) {
+    static Result checkSelection(const ComponentRead& c, const OptionValue& value) {
+        return inspect(c, "ListHandle::select: check", [&](const State& state, bool readOnly) -> Result {
+            const auto& field = state.connection;
+            const auto found = item(field.policy.items, value);
+            if (found == field.policy.items.end() && !readOnly) return {Status::invalidValue, u"Invalid list item"};
+            if (found != field.policy.items.end() && !found->enabled) return {Status::disabled, u"List item is disabled"};
+            if (readOnly) return {Status::readOnly, u"List is read only"};
+            if (!field.source || !field.immediate) return {Status::invalidValue, u"Connect an immediate write"};
+            if (c.dispatching() || field.submitting) return {Status::busy, u"Operation is already executing"};
+            return {};
+        });
+    }
+    // Takes an owned selection target. A write may change the items and the cursor.
+    static auto select(const OptionValue& value, bool moveCandidate = true) {
         return Operation{"ListHandle::select",
             [&value](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.availableOption(value); !access) return access;
-                const auto& field = stateOf(c).connection;
-                const auto found = item(field.policy.items, value);
-                const bool readOnly = c.component().readOnly;
-                if (found == field.policy.items.end() && !readOnly) return usage(u"Invalid list item");
-                if (found != field.policy.items.end() && !found->enabled) return {Status::disabled, u"List item is disabled"};
-                if (readOnly) return {Status::readOnly, u"List is read only"};
-                if (!field.source.read || !field.immediate) return usage(u"Connect an immediate write");
-                if (c.dispatching() || field.submitting) return {Status::busy, u"Operation is already executing"};
-                return {};
+                auto result = checkSelection(c, value);
+                if (result.status == Status::invalidValue) return usage(std::move(result.message));
+                return result;
             },
-            [&value](ComponentWrite& c) -> Result {
-                auto& state = stateOf(c);
-                auto& field = state.connection;
-                const auto list = c.handle<ListHandle>();
-                auto origin = c.readSource(field.source.read, "ListHandle::select: read");
-                if (!origin) return {Status::failed, {}};
-                if (auto access = c.configurationAccess(true); !access) return access;  // read may have removed the list
-                if (*origin == value) { state.cursor = value; c.invalidate(); return {}; }
-                Change<ListHandle> change{list, value, std::move(*origin)};
-                const auto result = field.writeThrough(c, "ListHandle::select: write", change);
-                if (result) {
-                    state.cursor = value;
+            [&value, moveCandidate](ComponentWrite& c) -> Result {
+                auto origin = reader(c, "ListHandle::select").read(c, "ListHandle::select: read");
+                if (!origin.value) return {Status::failed, {}};
+                if (auto access = c.configurationAccess(true); !access) return access;
+                if (!origin.current) return {Status::busy, u"The list read connection changed"};
+                // availableOption may describe the list on a modal block. Revalidation uses the local row instead.
+                if (auto access = c.available(); !access) return access;
+                if (auto access = checkSelection(c, value); !access) return access;
+                if (*origin.value == value) {
+                    if (moveCandidate) {
+                        if (auto access = update(c, "ListHandle::select: candidate", [&](State& state) -> Result {
+                                state.cursor = value;
+                                return {};
+                            }); !access) return access;
+                    }
                     c.invalidate();
-                    if (auto notified = c.notify(); !notified) return notified;
+                    return {};
                 }
+                std::shared_ptr<const void> installation;
+                if (auto access = inspect(c, "ListHandle::select: installation", [&](const State& state, bool) -> Result {
+                        installation = state.connection.source.installation();
+                        return {};
+                    }); !access) return access;
+                const Change<ListHandle> change{c.handle<ListHandle>(), value, std::move(*origin.value)};
+                const auto result = ListConnection::writeThrough(c, "ListHandle::select: write", change);
+                if (!result) return result;
+                if (c.available() && checkSelection(c, value)) {
+                    bool repaint = false;
+                    update(c, "ListHandle::select: complete", [&](State& state) -> Result {
+                        if (state.connection.source.installation() == installation) {
+                            if (moveCandidate) state.cursor = value;
+                            repaint = true;
+                        }
+                        return {};
+                    });
+                    if (repaint) c.invalidate();
+                }
+                if (auto notified = c.notify(); !notified) return notified;
                 return result;
             }};
     }
-    // A selection by key, pointer, menu row or semantic request: it reports no usage diagnostic. `value` is copied: the
-    // write may change the items and the cursor it came from.
+    // Runs the declared selection through the component's action channel. Copy the value because application callbacks
+    // may replace the items or move the candidate.
     static Result selectByUser(ComponentWrite& c, OptionValue value) {
         return c.perform(select(value));
     }
@@ -87,30 +132,38 @@ template <> struct TypeModule<ListHandle> {
             },
             [](ComponentWrite& c) { return c.focus(); }};
     }
+    static Result checkFocusItem(const ComponentRead& c, const OptionValue& value) {
+        return inspect(c, "ListHandle::focus: row", [&](const State& state, bool) -> Result {
+            const auto& items = state.connection.policy.items;
+            const auto found = item(items, value);
+            if (found == items.end()) return {Status::invalidValue, u"Unknown item"};
+            return found->enabled ? Result{} : Result{Status::disabled, {}};
+        });
+    }
     // Focus on one item: the list takes the focus and its entry cursor goes there.
     static auto focusItem(const OptionValue& value) {
         return Operation{"ListHandle::focus",
             [&value](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.configurationAccess(true); !access) return access;
-                const auto& items = stateOf(c).connection.policy.items;
-                const auto found = item(items, value);
-                if (found == items.end()) return usage(u"Unknown item");
+                const auto row = checkFocusItem(c, value);
+                if (row.status == Status::invalidValue) return usage(row.message);
                 if (auto access = c.availableOption(value); !access) return access;
-                if (!found->enabled) return {Status::disabled, {}};
-                return {};
+                return row;
             },
             [&value](ComponentWrite& c) -> Result {
-                auto& state = stateOf(c);
                 if (auto result = c.focus(); !result) return result;
-                if (auto access = c.configurationAccess(true); !access) return access;  // focus runs application code
-                state.cursor = value;
+                if (auto access = c.available(); !access) return access;
+                if (auto row = checkFocusItem(c, value); !row) return row;
+                if (auto access = update(c, "ListHandle::focus: candidate", [&](State& state) -> Result {
+                        state.cursor = value;
+                        return {};
+                    }); !access) return access;
                 c.requestReveal();
-                c.invalidate();
+                if (c.available()) c.invalidate();
                 return {};
             }};
     }
-    // Replaces the items. A selection that is no longer offered is cleared through the write; the cursor moves to the
-    // nearest item that stays.
+    // Replaces the items. Clear a selection that is no longer offered and recover the candidate in the old order.
     static auto setItems(std::vector<OptionItem>& items) {
         const auto exists = [&items](const OptionValue& value) {
             return std::any_of(items.begin(), items.end(), [&](const auto& row) { return row.enabled && row.value == value; });
@@ -119,61 +172,79 @@ template <> struct TypeModule<ListHandle> {
             [&items, exists](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.configurationAccess(); !access) return access;
                 if (!validOptionIds(items)) return usage(u"Items require distinct nonempty IDs");
-                const auto& field = stateOf(c).connection;
-                if (c.dispatching() || field.submitting) return {Status::busy, u"Operation is already executing"};
-                if (!field.immediate && field.sourceValue && !exists(*field.sourceValue))
-                    return usage(u"Cannot clear selection without a write connection");
-                return {};
+                auto result = inspect(c, "ListHandle::setItems: check", [&](const State& state, bool) -> Result {
+                    const auto& field = state.connection;
+                    if (c.dispatching() || field.submitting) return {Status::busy, u"Operation is already executing"};
+                    if (!field.immediate && field.sourceValue && !exists(*field.sourceValue))
+                        return {Status::invalidValue, u"Cannot clear selection without a write connection"};
+                    return {};
+                });
+                if (result.status == Status::invalidValue) return usage(std::move(result.message));
+                return result;
             },
             [&items, exists](ComponentWrite& c) -> Result {
-                auto& state = stateOf(c);
-                auto& field = state.connection;
-                const auto list = c.handle<ListHandle>();
-                const auto alive = c.lifetime();
-                std::optional<OptionValue> selected;
-                if (field.immediate && field.source.read) {
-                    // A write still reports the live selection immediately before it runs.
-                    auto latest = c.readSource(field.source.read, "ListHandle::setItems: read");
-                    if (!latest) return {Status::failed, {}};
-                    if (alive.expired()) return {Status::notFound, std::u16string(componentGone)};
+                Reader read;
+                if (auto access = inspect(c, "ListHandle::setItems", [&](const State& state, bool) -> Result {
+                        if (state.connection.immediate) read = state.connection.source.hold();
+                        return {};
+                    }); !access) return access;
+                if (read) {
+                    auto latest = std::exchange(read, {}).read(c, "ListHandle::setItems: read");
+                    if (!latest.value) return {Status::failed, {}};
                     if (auto access = c.configurationAccess(); !access) return access;
-                    selected = std::move(*latest);
-                }
-                if (selected && !exists(*selected)) {
-                    Change<ListHandle> change{list, std::nullopt, selected};
-                    if (auto result = field.writeThrough(c, "ListHandle::setItems: write", change); !result) return result;
-                    if (auto access = c.configurationAccess(); !access) return access;  // the items are still to be replaced
-                }
-                if (state.cursor && !exists(*state.cursor)) {
-                    auto old = item(field.policy.items, *state.cursor);
-                    std::optional<OptionValue> replacement;
-                    if (old != field.policy.items.end()) {
-                        for (auto it = old + 1; it != field.policy.items.end(); ++it) if (exists(it->value)) { replacement = it->value; break; }
-                        if (!replacement) for (auto it = old; it != field.policy.items.begin();) { --it; if (exists(it->value)) { replacement = it->value; break; } }
+                    if (!latest.current) return {Status::busy, u"The list read connection changed"};
+                    if (*latest.value && !exists(**latest.value)) {
+                        const Change<ListHandle> change{c.handle<ListHandle>(), std::nullopt, std::move(*latest.value)};
+                        if (auto result = ListConnection::writeThrough(c, "ListHandle::setItems: write", change); !result) return result;
+                        if (auto access = c.configurationAccess(); !access) {
+                            // The clear completed even if the original list can no longer accept its new items.
+                            if (access.status == Status::notFound) (void)c.notify();
+                            return access;
+                        }
                     }
-                    state.cursor = replacement;
                 }
-                field.policy.items = std::move(items);
+                if (auto access = update(c, "ListHandle::setItems: replace", [&](State& state) -> Result {
+                        auto& oldItems = state.connection.policy.items;
+                        if (state.cursor && !exists(*state.cursor)) {
+                            auto old = item(oldItems, *state.cursor);
+                            std::optional<OptionValue> replacement;
+                            if (old != oldItems.end()) {
+                                for (auto it = old + 1; it != oldItems.end(); ++it)
+                                    if (exists(it->value)) { replacement = it->value; break; }
+                                if (!replacement) for (auto it = old; it != oldItems.begin();) {
+                                    --it;
+                                    if (exists(it->value)) { replacement = it->value; break; }
+                                }
+                            }
+                            state.cursor = std::move(replacement);
+                        }
+                        oldItems = std::move(items);
+                        return {};
+                    }); !access) return access;
                 c.invalidate();
                 return {};
             }};
     }
-    // The entry cursor starts on the selected item, else on the first enabled one, each time the list takes the focus.
+    // Focus uses the replacement source's already-refreshed value if the running reader was displaced.
     static Result focusArrived(ComponentWrite& c) {
-        auto& state = stateOf(c);  // taken before the read: the read is application code
-        auto& field = state.connection;
-        std::optional<OptionValue> selected;
-        if (field.source.read) {
-            auto read = c.readSource(field.source.read, "moveFocus: read list selection");
-            if (!read) return {Status::failed, {}};
-            selected = std::move(*read);
-        }
-        auto valid = [&](const auto& row) { return row.enabled && selected && row.value == *selected; };
-        auto& items = field.policy.items;
-        auto target = std::find_if(items.begin(), items.end(), valid);
-        if (target == items.end()) target = std::find_if(items.begin(), items.end(), [](const auto& row) { return row.enabled; });
-        state.cursor = target == items.end() ? std::optional<OptionValue>{} : std::optional<OptionValue>{target->value};
-        return {};
+        auto read = reader(c, "moveFocus: list");
+        const bool connected = bool(read);
+        auto selection = std::exchange(read, {}).read(c, "moveFocus: read list selection");
+        if (connected && !selection.value) return {Status::failed, {}};
+        if (!c.available() || !c.focused()) return {};
+        return update(c, "moveFocus: list candidate", [&](State& state) -> Result {
+            const auto& field = state.connection;
+            std::optional<OptionValue> selected;
+            if (selection.current) selected = std::move(*selection.value);
+            else if (connected && field.connected) selected = field.sourceValue;
+            const auto& items = field.policy.items;
+            auto target = std::find_if(items.begin(), items.end(), [&](const auto& row) {
+                return row.enabled && selected && row.value == *selected;
+            });
+            if (target == items.end()) target = std::find_if(items.begin(), items.end(), [](const auto& row) { return row.enabled; });
+            state.cursor = target == items.end() ? std::optional<OptionValue>{} : std::optional<OptionValue>{target->value};
+            return {};
+        });
     }
     // A semantic verb, run from the declaration the typed handle uses; nullopt: the list has none. select is a verb of
     // an item, focus a verb of an item and of the list.
@@ -185,19 +256,18 @@ template <> struct TypeModule<ListHandle> {
         }
         if (!row || verb != Verb::select) return std::nullopt;
         // A semantic selection does not move the entry cursor.
-        return c.scoped([&]() -> std::optional<Result> {
-            auto& state = stateOf(c);
-            const auto previous = state.cursor;
-            auto result = selectByUser(c, *row);
-            state.cursor = previous;
-            return result;
-        });
+        return c.scoped([&] { return c.perform(select(*row, false)); });
     }
     // A row chosen from the context menu is selected and becomes the entry cursor.
     static void menuRowChosen(ComponentWrite& c, const OptionValue& value) {
-        auto& state = stateOf(c);
-        (void)selectByUser(c, value);
-        state.cursor = value;
+        // A menu can still target an enabled row when the model declines selection or has no writer.
+        const auto source = reader(c, "List::menuRowChosen");
+        const auto result = selectByUser(c, value);
+        if (result || !c.available() || !checkFocusItem(c, value)) return;
+        update(c, "List::menuRowChosen: candidate", [&](State& state) -> Result {
+            if (source.matches(state.connection.source)) state.cursor = value;
+            return {};
+        });
     }
 };
 
@@ -227,45 +297,57 @@ public:
         return std::nullopt;
     }
     // A menu is opened for a row; from the keyboard that is the current one.
-    std::optional<OptionValue> menuCursor(const ComponentRead& c) const override { return Module::stateOf(c).cursor; }
+    std::optional<OptionValue> menuCursor(const ComponentRead& c) const override {
+        std::optional<OptionValue> cursor;
+        Module::inspect(c, "List::menuCursor", [&](const Module::State& state, bool) -> Result {
+            cursor = state.cursor;
+            return {};
+        });
+        return cursor;
+    }
     Result checkMenuItem(const ComponentRead& c, const OptionValue& item) const override {
-        const auto& items = Module::stateOf(c).connection.policy.items;
-        const auto row = Module::item(items, item);
-        if (row == items.end()) return {Status::notFound, u"Item not found"};
-        if (!row->enabled) return {Status::disabled, u"Item is disabled"};
-        return {};
+        auto result = Module::checkFocusItem(c, item);
+        if (result.status == Status::invalidValue) return {Status::notFound, u"Item not found"};
+        if (result.status == Status::disabled) return {Status::disabled, u"Item is disabled"};
+        return result;
     }
     void menuRowChosen(ComponentWrite& c, const OptionValue& item) const override { Module::menuRowChosen(c, item); }
     std::optional<Query<OptionValue>> menuRow(const ComponentRead& c, std::size_t option) const override {
-        const auto& items = Module::stateOf(c).connection.policy.items;
-        if (option >= items.size()) return std::nullopt;
-        if (!items[option].enabled) return Query<OptionValue>{Status::disabled, u"Item is disabled", std::nullopt};
-        return Query<OptionValue>{Status::ok, {}, items[option].value};
+        std::optional<Query<OptionValue>> row;
+        Module::inspect(c, "List::menuRow", [&](const Module::State& state, bool) -> Result {
+            const auto& items = state.connection.policy.items;
+            if (option < items.size()) {
+                if (items[option].enabled) row = Query<OptionValue>{Status::ok, {}, items[option].value};
+                else row = Query<OptionValue>{Status::disabled, u"Item is disabled", std::nullopt};
+            }
+            return {};
+        });
+        return row;
     }
     void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
-        const auto* field = Module::connection(c);
-        if (!field) return;
-        std::optional<OptionValue> value;
-        if (field->source.read) {
-            auto read = c.readSource(field->source.read, "List::describe: read");
-            if (!read) return;
-            value = std::move(*read);
-            field = Module::connection(c);  // the read may have removed the list
-            if (!field) return;
-        }
-        s.candidate = Module::stateOf(c).cursor;
-        for (const auto& item : field->policy.items) {
-            bool selected = value && *value == item.value;
-            s.items.push_back({item.value, item.label, item.enabled, selected});
-            if (selected) s.value = item.label;
-        }
+        auto read = Module::reader(c, "List::describe");
+        const bool connected = bool(read);
+        auto selection = std::exchange(read, {}).read(c, "List::describe: read");
+        if (connected && !selection.value) return;
+        // A display query can show its running reader's answer even if the source has been replaced.
+        Module::inspect(c, "List::describe: items", [&](const Module::State& state, bool) -> Result {
+            s.candidate = state.cursor;
+            for (const auto& item : state.connection.policy.items) {
+                const bool selected = selection.value && *selection.value == item.value;
+                s.items.push_back({item.value, item.label, item.enabled, selected});
+                if (selected) s.value = item.label;
+            }
+            return {};
+        });
     }
     void describeAdmissions(const ComponentRead& c, const ComponentSnapshot&, std::vector<Admission>& out) const override {
-        const auto* field = Module::connection(c);
-        if (!field) return;
-        if (!c.component().readOnly && field->source.read && field->immediate &&
-            std::any_of(field->policy.items.begin(), field->policy.items.end(), [](const auto& item) { return item.enabled; }))
-            out.push_back(Admission::select);
+        Module::inspect(c, "List::describeAdmissions", [&](const Module::State& state, bool readOnly) -> Result {
+            const auto& field = state.connection;
+            if (!readOnly && field.source && field.immediate &&
+                std::any_of(field.policy.items.begin(), field.policy.items.end(), [](const auto& item) { return item.enabled; }))
+                out.push_back(Admission::select);
+            return {};
+        });
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         if (!c.item) { ComponentType::verbs(c, out); return; }
@@ -283,7 +365,7 @@ public:
     bool requiresTypedCreation() const override { return true; }
     ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<ListHandle>(); }
     void arrange(ComponentLayout& c) const override {
-        auto& p = c.placement; auto s = *c.read().describe();
+        auto& p = c.placement; auto s = c.describe();
         // A row is tall enough for its ring, and its text starts a ring's thickness from the edge, focused or not.
         const int ring = c.read().focusRingWidth(c.appearance, c.scale), textX = std::max(scaled(c.scale, c.presentation().gap), ring);
         int line = c.measure.lineHeight(p.textSize), row = std::max(line + scaled(c.scale, c.presentation().rowPadding), line + 2 * ring);
@@ -329,28 +411,46 @@ public:
     bool handlesKey(const ComponentRead&, KeyPress key) const override { return plainKey(key) && (key.key == Key::space || arrowKey(key.key)); }
     Result keyDown(ComponentWrite& c, KeyPress key) const override {
         return c.scoped([&]() -> Result {
-            const auto& state = Module::stateOf(c);
-            const auto& field = state.connection;
-            if (key.key == Key::space) return state.cursor ? Module::selectByUser(c, *state.cursor) : Result{};
-            if (!arrowKey(key.key)) return {};
-            const auto& items = field.policy.items;
-            int n = static_cast<int>(items.size());
-            int current = -1;
-            for (int i = 0; i < n; ++i) if (state.cursor && items[i].value == *state.cursor) { current = i; break; }
-            int step = key.key == Key::up || key.key == Key::left || key.key == Key::end ? -1 : 1;
-            int start = key.key == Key::home ? 0 : key.key == Key::end ? n - 1 : current < 0 ? (step > 0 ? 0 : n - 1) : current + step;
-            for (int i = start; i >= 0 && i < n; i += step) if (items[i].enabled) return Module::selectByUser(c, items[i].value);
-            return {};
+            std::optional<OptionValue> selection;
+            if (auto access = Module::inspect(c, "List::keyDown", [&](const Module::State& state, bool) -> Result {
+                    if (key.key == Key::space) {
+                        selection = state.cursor;
+                        return {};
+                    }
+                    if (!arrowKey(key.key)) return {};
+                    const auto& items = state.connection.policy.items;
+                    const int count = static_cast<int>(items.size());
+                    int current = -1;
+                    for (int i = 0; i < count; ++i)
+                        if (state.cursor && items[i].value == *state.cursor) { current = i; break; }
+                    const int step = key.key == Key::up || key.key == Key::left || key.key == Key::end ? -1 : 1;
+                    const int start = key.key == Key::home ? 0 : key.key == Key::end ? count - 1 :
+                                      current < 0 ? (step > 0 ? 0 : count - 1) : current + step;
+                    for (int i = start; i >= 0 && i < count; i += step)
+                        if (items[i].enabled) { selection = items[i].value; break; }
+                    return {};
+                }); !access) return access;
+            return selection ? Module::selectByUser(c, std::move(*selection)) : Result{};
         });
     }
     void pointerDown(ComponentWrite& c, std::optional<std::size_t> option) const override {
-        const auto& items = Module::stateOf(c).connection.policy.items;
-        c.armPointer(option, option && *option < items.size() ? std::optional<OptionValue>(items[*option].value) : std::nullopt);
+        std::optional<OptionValue> value;
+        const auto access = Module::inspect(c, "List::pointerDown", [&](const Module::State& state, bool) -> Result {
+            const auto& items = state.connection.policy.items;
+            if (option && *option < items.size()) value = items[*option].value;
+            return {};
+        });
+        if (access) c.armPointer(option, std::move(value));
     }
     Result pointerUp(ComponentWrite& c, const PointerRelease& release) const override {
-        const auto& items = Module::stateOf(c).connection.policy.items;
-        if (!release.pressedValue || !release.option || *release.option >= items.size() || items[*release.option].value != *release.pressedValue) return {};
-        return Module::selectByUser(c, *release.pressedValue);
+        if (!release.pressedValue || !release.option) return {};
+        bool sameRow = false;
+        if (auto access = Module::inspect(c, "List::pointerUp", [&](const Module::State& state, bool) -> Result {
+                const auto& items = state.connection.policy.items;
+                sameRow = *release.option < items.size() && items[*release.option].value == *release.pressedValue;
+                return {};
+            }); !access) return access;
+        return sameRow ? Module::selectByUser(c, *release.pressedValue) : Result{};
     }
 };
 }
@@ -364,7 +464,12 @@ const ComponentType& listType() {
 using ListModule = detail::TypeModule<ListHandle>;
 Query<ListHandle> Ui::addList(ComponentConfig config, std::vector<OptionItem> items) {
     return detail::add<ListHandle>(state_.get(), ComponentKind::list, std::move(config), "Ui::addList",
-        [&items](detail::ComponentWrite& c) { ListModule::stateOf(c).connection.policy.items = std::move(items); },
+        [&items](detail::ComponentWrite& c) {
+            ListModule::update(c, "Ui::addList", [&](ListModule::State& state) -> Result {
+                state.connection.policy.items = std::move(items);
+                return {};
+            });
+        },
         [&items](const detail::ComponentRead&) {
             return detail::validOptionIds(items) ? Result{} : Result{Status::invalidValue, u"items must have distinct nonempty IDs"};
         });

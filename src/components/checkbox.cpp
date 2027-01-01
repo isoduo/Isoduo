@@ -8,17 +8,27 @@ namespace detail {
 template <> struct TypeModule<CheckboxHandle> {
     // ---- State: the data connection. Its value is the draft, which is what the box shows.
     using State = FieldInstance<CheckboxConnection>;
-    static const CheckboxConnection* connection(const ComponentRead& c) {
-        const auto* state = c.state<State>();
-        return state ? &state->connection : nullptr;
+    struct Draft {
+        bool value;
+        bool conflict;
+        bool writable;
+        bool confirmed;
+    };
+    static std::optional<Draft> draft(const ComponentRead& c) {
+        std::optional<Draft> result;
+        const bool groupWrite = c.hasGroupWriteTiming();
+        c.inspectInstance("Checkbox: inspect draft", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            if (const auto* state = instance.state<State>()) {
+                const auto& field = state->connection;
+                result = Draft{field.value, diverged(field.connected, field.origin, field.sourceValue, field.value),
+                               field.writable(groupWrite), bool(field.confirmed)};
+            }
+            return {};
+        });
+        return result;
     }
-    // The connection of a component known to be a checkbox; a missing one is an internal framework error.
-    static const CheckboxConnection& field(const ComponentRead& c) {
-        if (const auto* connected = connection(c)) return *connected;
-        throw std::logic_error("Component has no field state");
-    }
-    static CheckboxConnection& field(ComponentWrite& c) {
-        if (auto* state = c.state<State>()) return state->connection;
+    static Draft installedDraft(const ComponentRead& c) {
+        if (const auto result = draft(c)) return *result;
         throw std::logic_error("Component has no field state");
     }
     // ---- Operations. A check step gets the read layer of the component context, an apply step the write layer; each
@@ -28,13 +38,17 @@ template <> struct TypeModule<CheckboxHandle> {
         return Operation{"CheckboxHandle::toggle",
             [](const ComponentRead& c, const UsageError& usage) -> Result {
                 if (auto access = c.available(); !access) return access;
-                if (!field(c).writable()) return usage(u"Connect an explicit write timing before editing");
+                if (!installedDraft(c).writable) return usage(u"Connect an explicit write timing before editing");
                 if (c.dispatching()) return {Status::busy, u"Operation is already executing"};
                 return {};
             },
             [](ComponentWrite& c) -> Result {
-                auto& box = field(c);
-                return box.edit(c, !box.value);
+                bool next = false;
+                if (auto access = c.inspectInstance("CheckboxHandle::toggle", [&](const ComponentRead::Instance& instance, bool) -> Result {
+                        next = !instance.require<State>().connection.value;
+                        return {};
+                    }); !access) return access;
+                return CheckboxConnection::edit(c, next);
             }};
     }
     static auto focus() {
@@ -51,7 +65,7 @@ template <> struct TypeModule<CheckboxHandle> {
         if (verb == Verb::toggle) return c.perform(toggle());
         if (verb == Verb::focus) return c.perform(focus());
         // Only with a confirmed write does the node have a confirm verb (ComponentType::confirmPending).
-        if (verb == Verb::confirm && field(c).confirmed) {
+        if (verb == Verb::confirm && installedDraft(c).confirmed) {
             return c.perform(confirm());
         }
         return std::nullopt;
@@ -110,26 +124,26 @@ public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     bool supportsState(ComponentState state) const override { return supports(state, {S::normal, S::disabled, S::selected, S::error, S::conflict}); }
     std::optional<std::u16string> displayText(const ComponentRead& c) const override {
-        if (const auto* field = Module::connection(c)) return std::u16string(field->value ? u"true" : u"false");
+        if (const auto field = Module::draft(c)) return std::u16string(field->value ? u"true" : u"false");
         return std::nullopt;
     }
     void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
-        if (const auto* field = Module::connection(c)) {
+        if (const auto field = Module::draft(c)) {
             s.checked = field->value;
-            s.sourceConflict = diverged(field->connected, field->origin, field->sourceValue, field->value);
+            s.sourceConflict = field->conflict;
         }
     }
     void describeAdmissions(const ComponentRead& c, const ComponentSnapshot& s, std::vector<Admission>& out) const override {
-        const auto* field = Module::connection(c);
-        if (!s.executing && (!field || field->writable())) out.push_back(Admission::activate);
+        const auto field = Module::draft(c);
+        if (!s.executing && (!field || field->writable)) out.push_back(Admission::activate);
     }
     void verbs(const VerbContext& c, std::vector<Verb>& out) const override {
         ComponentType::verbs(c, out);
         if (!c.item && c.admits(Admission::activate)) out.push_back(Verb::toggle);
     }
     bool confirmPending(const ComponentRead& c) const override {
-        const auto* field = Module::connection(c);
-        return field && bool(field->confirmed);
+        const auto field = Module::draft(c);
+        return field && field->confirmed;
     }
     std::optional<Result> perform(const PerformContext& c) const override {
         if (c.ref.item) return std::nullopt;
@@ -144,7 +158,7 @@ public:
     // answered with, and it draws the frame, focus ring and hover around the checkable area, which an adaptation
     // cannot leave out.
     void arrange(ComponentLayout& c) const override {
-        const auto semantics = *c.read().describe();
+        const auto semantics = c.describe();
         adaptationOr(c.appearance, baseCheckboxAdaptation()).arrange(c, semantics);
         checkParts(c, semantics);
     }
@@ -235,7 +249,7 @@ Query<ComponentSnapshot> CheckboxHandle::describe() const {
 Query<bool> CheckboxHandle::draft() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<bool> {
         auto s = describe(); if (!s) return {s.status, s.message, std::nullopt};
-        return {Status::ok, {}, CheckboxModule::field(c).value};
+        return {Status::ok, {}, CheckboxModule::installedDraft(c).value};
     });
 }
 }

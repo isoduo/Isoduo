@@ -119,9 +119,19 @@ bool matchesSemanticArgument(const detail::Component& component, Verb verb, cons
 }
 
 Result SemanticTree::perform(const NodeRef& ref, Verb verb, Argument argument) {
+    return performImpl(ref, verb, std::move(argument), {}, std::source_location::current());
+}
+
+Result SemanticTree::performImpl(const NodeRef& ref, Verb verb, Argument argument,
+                                 std::optional<std::uint64_t> instance, std::source_location where) {
     return publicOperation(state_, [&]() -> Result {
         SemanticPanel panel(*state_);
         if (auto access = panel.mutationAccess(); !access) return access;
+        Query<NodeSnapshot> node;
+        if (instance) {
+            node = panel.semanticGet(ref, instance);
+            if (!node) return {node.status, std::move(node.message)};
+        }
         auto rejectArgument = [&](bool readOnly) -> Result {
             if (auto result = panel.available(ref.id); !result) return result;
             if ((verb == Verb::setValue || verb == Verb::paste) && readOnly) return {Status::readOnly, {}};
@@ -131,7 +141,7 @@ Result SemanticTree::perform(const NodeRef& ref, Verb verb, Argument argument) {
         if (!ref.item && !panel.removalPending(ref.id))
             if (const auto* component = panel.find(ref.id); component && !matchesSemanticArgument(*component, verb, argument))
                 return rejectArgument(component->readOnly);
-        auto node = get(ref);
+        if (!instance) node = get(ref);
         if (!node) return {node.status, node.message};
         if (panel.rendererFailed()) return {Status::rendererFailed, {}};
         if (node.get()->role == Role::menu) return verb == Verb::cancel ? panel.closeMenu() : Result{Status::notSupported, {}};
@@ -153,20 +163,21 @@ Result SemanticTree::perform(const NodeRef& ref, Verb verb, Argument argument) {
             else if (!std::holds_alternative<std::monostate>(argument)) return invalidArgument();
             return panel.openMenu(ref.id, at, std::move(item));
         }
-        const auto* component = panel.find(ref.id);
-        const detail::ComponentType* type = component ? &detail::componentType(component->kind) : nullptr;
+        const detail::ComponentType* type = nullptr;
+        if (const auto* component = panel.find(ref.id)) type = &detail::componentType(component->kind);
         if (type && !ref.item && verb == Verb::select && std::holds_alternative<OptionValue>(argument) && type->itemRole()) return invalidArgument();
         if (node.get()->role == Role::dialog && verb == Verb::cancel) return panel.settleDialog(ref.id, false);
         if (!type) return {Status::notSupported, {}};
-        if (auto result = type->perform({panel.environment(), ref, verb, argument, *node.get(), invalidArgument})) return *result;
+        if (auto result = panel.perform(*type, ref, verb, argument, *node.get(), invalidArgument)) return *result;
+        if (!panel.currentComponent(*node.get())) return {Status::notFound, {}};
         // The shared focus verb, for a type that did not take it itself.
         if (!ref.item && verb == Verb::focus && (type->canFocus() || node.get()->focusable)) return panel.focus(ref.id);
-        if (verb == Verb::confirm && !ref.item && type->confirmPending(*detail::readOf(panel.environment(), ref.id)))
+        if (verb == Verb::confirm && !ref.item && panel.confirmPending(*type, ref.id))
             return std::visit([](const auto& handle) -> Result {
                 if constexpr (requires { handle.confirm(); }) return handle.confirm();
                 else return {Status::notSupported, {}};
-            }, panel.layoutHandle(ref.id));
+            }, panel.layoutHandle(*node.get()));
         return {Status::notSupported, {}};
-    });
+    }, where);
 }
 }

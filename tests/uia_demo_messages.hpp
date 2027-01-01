@@ -13,4 +13,6 @@ constexpr UINT messageTextFlow = WM_APP + 85;          // #80/#84 text alignment
 constexpr UINT messageContextMenu = WM_APP + 86;       // #85 context menu driver (see the host)
 constexpr UINT messageRichText = WM_APP + 87;          // #81 styled note value / theme switch (see the host)
 constexpr UINT messageHover = WM_APP + 88;              // #74 hover driver (see the host)
+// The host started with --taskbar-id sets an AppUserModelID of this prefix and its process ID (#172).
+constexpr const wchar_t* taskbarIdPrefix = L"Isoduo.Test.TaskbarClose.";
 }

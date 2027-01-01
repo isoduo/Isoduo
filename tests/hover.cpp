@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Pointer hover (#74): palette values, the presentation switch, the hover target state machine,
 // the paint seam (PaintRole::hover) and the typed / semantic simulation entries.
 #include "isoduo/core.hpp"
@@ -824,7 +825,6 @@ void hoverIsInvisibleToTheSemanticTreeAndItsEvents() {
                 std::to_string(test::requireValue(node).selected) + std::to_string(test::requireValue(node).expanded) + std::to_string(test::requireValue(node).visible) + "|" + std::to_string(test::requireValue(node).verbs.size()) +
                 "|" + std::to_string(test::requireValue(node).description.size()) + ";";
             auto children = tree.children({id});
-            if (!children) continue;
             for (const auto& child : test::requireValue(children)) {
                 auto item = tree.get(child);
                 out += std::to_string(test::requireValue(item).selected) + std::to_string(test::requireValue(item).enabled) + std::to_string(test::requireValue(item).verbs.size());
@@ -932,43 +932,142 @@ void presentationHasAHoverSwitchOnByDefault() {
     check(bool(ui.setPresentation(settings)) && repaints == 1, "switching back on repaints");
 }
 }
-int main() {
-    static const test::Case cases[] = {
-        {"hover_overlay_values_are_the_proposed_ones", hoverOverlayValuesAreTheProposedOnes},
-        {"hover_roles_are_named_palette_roles", hoverRolesAreNamedPaletteRoles},
-        {"hover_roles_can_be_overridden_through_the_ui", hoverRolesCanBeOverriddenThroughTheUi},
-        {"presentation_has_a_hover_switch_on_by_default", presentationHasAHoverSwitchOnByDefault},
-        {"the_blend_helper_matches_a_worked_example", theBlendHelperMatchesAWorkedExample},
-        {"hover_keeps_text_and_accent_readable_on_every_hovered_surface", hoverKeepsTextAndAccentReadableOnEveryHoveredSurface},
-        {"the_pointer_hovers_components_and_single_items", thePointerHoversComponentsAndSingleItems},
-        {"disabled_components_and_items_are_never_the_target", disabledComponentsAndItemsAreNeverTheTarget},
-        {"components_that_ignore_the_pointer_are_never_the_hover_target", componentsThatIgnoreThePointerAreNeverTheHoverTarget},
-        {"touch_messages_neither_make_nor_change_the_hover", touchMessagesNeitherMakeNorChangeTheHover},
-        {"leaving_the_window_or_losing_activation_clears_the_hover", leavingTheWindowOrLosingActivationClearsTheHover},
-        {"opening_a_dialog_clears_the_hover_and_blocks_the_background", openingADialogClearsTheHoverAndBlocksTheBackground},
-        {"dragging_a_slider_keeps_the_hover_on_it", draggingASliderKeepsTheHoverOnIt},
-        {"captured_hover_holds_until_released", capturedHoverHoldsUntilReleased},
-        {"simulated_hover_has_the_effect_of_the_pointer", simulatedHoverHasTheEffectOfThePointer},
-        {"simulation_is_admitted_like_the_typed_operations", simulationIsAdmittedLikeTheTypedOperations},
-        {"a_source_read_while_simulating_may_add_or_remove_components", aSourceReadWhileSimulatingMayAddOrRemoveComponents},
-        {"hover_answers_what_a_source_left_while_it_was_read", hoverAnswersWhatASourceLeftWhileItWasRead},
-        {"hover_ends_when_a_source_moves_it_on_every_read", hoverEndsWhenASourceMovesItOnEveryRead},
-        {"a_pointer_move_keeps_a_hover_simulated_by_its_reads", aPointerMoveKeepsAHoverSimulatedByItsReads},
-        {"painting_draws_the_hover_a_source_left_while_it_was_read", paintingDrawsTheHoverASourceLeftWhileItWasRead},
-        {"a_simulated_hover_waits_while_a_drag_holds_the_hover", aSimulatedHoverWaitsWhileADragHoldsTheHover},
-        {"hover_commands_follow_the_target_everywhere", hoverCommandsFollowTheTargetEverywhere},
-        {"context_menu_rows_hover_as_their_highlight", contextMenuRowsHoverAsTheirHighlight},
-        {"hovering_the_slider_track_far_from_the_thumb_still_marks_the_thumb", hoveringTheSliderTrackFarFromTheThumbStillMarksTheThumb},
-        {"a_hovered_selected_item_keeps_its_selection_and_gains_the_overlay", aHoveredSelectedItemKeepsItsSelectionAndGainsTheOverlay},
-        {"the_hover_switch_hides_the_overlay_but_not_the_target_or_the_tooltip", theHoverSwitchHidesTheOverlayButNotTheTargetOrTheTooltip},
-        {"hover_overlay_blends_over_the_surface_with_the_palette_alpha", hoverOverlayBlendsOverTheSurfaceWithThePaletteAlpha},
-        {"the_default_overlay_path_keeps_the_alpha_visible", theDefaultOverlayPathKeepsTheAlphaVisible},
-        {"hover_never_paints_for_a_zero_alpha_palette", hoverNeverPaintsForAZeroAlphaPalette},
-        {"scrolling_under_a_resting_pointer_moves_the_hover_at_once", scrollingUnderARestingPointerMovesTheHoverAtOnce},
-        {"reflow_under_a_resting_pointer_moves_the_hover_at_once", reflowUnderARestingPointerMovesTheHoverAtOnce},
-        {"a_frame_does_not_move_a_simulated_hover", aFrameDoesNotMoveASimulatedHover},
-        {"the_semantic_layer_queries_and_simulates_hover_like_the_typed_entry", theSemanticLayerQueriesAndSimulatesHoverLikeTheTypedEntry},
-        {"hover_is_invisible_to_the_semantic_tree_and_its_events", hoverIsInvisibleToTheSemanticTreeAndItsEvents},
-    };
-    return test::run("hover", cases);
+TEST(hover, hover_overlay_values_are_the_proposed_ones) {
+    hoverOverlayValuesAreTheProposedOnes();
+}
+
+TEST(hover, hover_roles_are_named_palette_roles) {
+    hoverRolesAreNamedPaletteRoles();
+}
+
+TEST(hover, hover_roles_can_be_overridden_through_the_ui) {
+    hoverRolesCanBeOverriddenThroughTheUi();
+}
+
+TEST(hover, presentation_has_a_hover_switch_on_by_default) {
+    presentationHasAHoverSwitchOnByDefault();
+}
+
+TEST(hover, the_blend_helper_matches_a_worked_example) {
+    theBlendHelperMatchesAWorkedExample();
+}
+
+TEST(hover, hover_keeps_text_and_accent_readable_on_every_hovered_surface) {
+    hoverKeepsTextAndAccentReadableOnEveryHoveredSurface();
+}
+
+TEST(hover, the_pointer_hovers_components_and_single_items) {
+    thePointerHoversComponentsAndSingleItems();
+}
+
+TEST(hover, disabled_components_and_items_are_never_the_target) {
+    disabledComponentsAndItemsAreNeverTheTarget();
+}
+
+TEST(hover, components_that_ignore_the_pointer_are_never_the_hover_target) {
+    componentsThatIgnoreThePointerAreNeverTheHoverTarget();
+}
+
+TEST(hover, touch_messages_neither_make_nor_change_the_hover) {
+    touchMessagesNeitherMakeNorChangeTheHover();
+}
+
+TEST(hover, leaving_the_window_or_losing_activation_clears_the_hover) {
+    leavingTheWindowOrLosingActivationClearsTheHover();
+}
+
+TEST(hover, opening_a_dialog_clears_the_hover_and_blocks_the_background) {
+    openingADialogClearsTheHoverAndBlocksTheBackground();
+}
+
+TEST(hover, dragging_a_slider_keeps_the_hover_on_it) {
+    draggingASliderKeepsTheHoverOnIt();
+}
+
+TEST(hover, captured_hover_holds_until_released) {
+    capturedHoverHoldsUntilReleased();
+}
+
+TEST(hover, simulated_hover_has_the_effect_of_the_pointer) {
+    simulatedHoverHasTheEffectOfThePointer();
+}
+
+TEST(hover, simulation_is_admitted_like_the_typed_operations) {
+    simulationIsAdmittedLikeTheTypedOperations();
+}
+
+TEST(hover, a_source_read_while_simulating_may_add_or_remove_components) {
+    aSourceReadWhileSimulatingMayAddOrRemoveComponents();
+}
+
+TEST(hover, hover_answers_what_a_source_left_while_it_was_read) {
+    hoverAnswersWhatASourceLeftWhileItWasRead();
+}
+
+TEST(hover, hover_ends_when_a_source_moves_it_on_every_read) {
+    hoverEndsWhenASourceMovesItOnEveryRead();
+}
+
+TEST(hover, a_pointer_move_keeps_a_hover_simulated_by_its_reads) {
+    aPointerMoveKeepsAHoverSimulatedByItsReads();
+}
+
+TEST(hover, painting_draws_the_hover_a_source_left_while_it_was_read) {
+    paintingDrawsTheHoverASourceLeftWhileItWasRead();
+}
+
+TEST(hover, a_simulated_hover_waits_while_a_drag_holds_the_hover) {
+    aSimulatedHoverWaitsWhileADragHoldsTheHover();
+}
+
+TEST(hover, hover_commands_follow_the_target_everywhere) {
+    hoverCommandsFollowTheTargetEverywhere();
+}
+
+TEST(hover, context_menu_rows_hover_as_their_highlight) {
+    contextMenuRowsHoverAsTheirHighlight();
+}
+
+TEST(hover, hovering_the_slider_track_far_from_the_thumb_still_marks_the_thumb) {
+    hoveringTheSliderTrackFarFromTheThumbStillMarksTheThumb();
+}
+
+TEST(hover, a_hovered_selected_item_keeps_its_selection_and_gains_the_overlay) {
+    aHoveredSelectedItemKeepsItsSelectionAndGainsTheOverlay();
+}
+
+TEST(hover, the_hover_switch_hides_the_overlay_but_not_the_target_or_the_tooltip) {
+    theHoverSwitchHidesTheOverlayButNotTheTargetOrTheTooltip();
+}
+
+TEST(hover, hover_overlay_blends_over_the_surface_with_the_palette_alpha) {
+    hoverOverlayBlendsOverTheSurfaceWithThePaletteAlpha();
+}
+
+TEST(hover, the_default_overlay_path_keeps_the_alpha_visible) {
+    theDefaultOverlayPathKeepsTheAlphaVisible();
+}
+
+TEST(hover, hover_never_paints_for_a_zero_alpha_palette) {
+    hoverNeverPaintsForAZeroAlphaPalette();
+}
+
+TEST(hover, scrolling_under_a_resting_pointer_moves_the_hover_at_once) {
+    scrollingUnderARestingPointerMovesTheHoverAtOnce();
+}
+
+TEST(hover, reflow_under_a_resting_pointer_moves_the_hover_at_once) {
+    reflowUnderARestingPointerMovesTheHoverAtOnce();
+}
+
+TEST(hover, a_frame_does_not_move_a_simulated_hover) {
+    aFrameDoesNotMoveASimulatedHover();
+}
+
+TEST(hover, the_semantic_layer_queries_and_simulates_hover_like_the_typed_entry) {
+    theSemanticLayerQueriesAndSimulatesHoverLikeTheTypedEntry();
+}
+
+TEST(hover, hover_is_invisible_to_the_semantic_tree_and_its_events) {
+    hoverIsInvisibleToTheSemanticTreeAndItsEvents();
 }

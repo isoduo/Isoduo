@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // #75 shared animation clock and the slider thumb transition, observed through the same paint
 // entry the host uses and a fake time source. Seams: UiState::animationTime (fake clock),
 // Ui::simulateSystemMotion, Ui::animating / SemanticTree::animating.
@@ -6,6 +7,9 @@
 #include "check.hpp"
 #include "fake_measure.hpp"
 #include "focus_marks.hpp"
+#ifdef ISODUO_TESTING_TIMELINE
+#include <isoduo/testing.hpp>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <thread>
@@ -72,9 +76,8 @@ struct Volume {
 };
 bool nearPx(int a, int b) { return std::abs(a - b) <= 1; }
 
-void keyboardStepSlidesTheThumb() {
-    Volume v;
-    v.ui.simulateFrame(std::chrono::milliseconds(0));
+void verifyKeyboardStep(Volume& v, const auto& advance) {
+    check(bool(advance(std::chrono::milliseconds(0))), "Enable the timeline at its origin");
     check(bool(v.press(Key::right)), "right arrow accepted");
     auto start = v.paint();
     check(test::requireValue(v.slider.draft()) == 50 && v.model == 50, "value is 50 at once");
@@ -82,14 +85,24 @@ void keyboardStepSlidesTheThumb() {
     check(start.titled(u"Volume: 50"), "title shows 50 at t=0");
     check(nearPx(start.center(), v.tick(45)), "thumb is still on the 45 tick at t=0");
     check(v.ui.animating().value.value(), "animating at t=0");
-    v.ui.simulateFrame(std::chrono::milliseconds(75));
+    check(bool(advance(std::chrono::milliseconds(75))), "Advance to the midpoint");
     int middle = v.paint().center();
     // Ease-out is past half way at half the time: 45 + 5 * 0.875 for a cubic curve.
     check(middle > (v.tick(45) + v.tick(50)) / 2 && middle < v.tick(50), "t=75ms is between the ticks and past half way");
     check(v.ui.animating().value.value(), "still animating at t=75");
-    v.ui.simulateFrame(std::chrono::milliseconds(75));
+    check(bool(advance(std::chrono::milliseconds(75))), "Advance to the end");
     check(nearPx(v.paint().center(), v.tick(50)), "t=150ms is on the 50 tick");
     check(!v.ui.animating().value.value(), "not animating at t=150");
+}
+
+void keyboardStepSlidesTheThumb() {
+    Volume v;
+    verifyKeyboardStep(v, [&](auto elapsed) { return v.ui.simulateFrame(elapsed); });
+#ifdef ISODUO_TESTING_TIMELINE
+    Volume tested;
+    auto session = test::requireValue(TestingSession::borrow(tested.ui));
+    verifyKeyboardStep(tested, [&](auto elapsed) { return session->advanceTime(elapsed); });
+#endif
 }
 
 // #72 x #75: the focus dot beside the title and the enlarged thumb belong to the focus-visible state, not to the
@@ -393,6 +406,23 @@ void removalEndsTheSlide() {
     check(!v.ui.animating().value.value(), "a new slider under the same id starts without a slide");
     check(nearPx(v.paint().center(), v.tick(0)), "its thumb is on its own value");
 }
+void disablingDuringSliderPressEndsDrag() {
+    Volume volume;
+    int writes = 0;
+    check(bool(volume.slider.connectImmediate([&](const Change<SliderHandle>& change) {
+        ++writes;
+        volume.model = change.value;
+        check(bool(volume.slider.enable(false)), "Disable the slider from the first drag write");
+        return Result{};
+    })), "Connect the drag writer");
+    check(bool(volume.state().pointerDown("volume")), "Arm the slider");
+    check(bool(volume.state().sliderPointerDown("volume", volume.tick(70), volume.track, 1.f)),
+          "The completed drag write keeps its result");
+    check(!test::requireValue(volume.ui.animating()), "A disabled drag cannot start a thumb transition");
+    (void)volume.state().sliderPointer("volume", volume.tick(90));
+    (void)volume.state().pointerUp("volume");
+    check(writes == 1 && volume.model == 70, "Move and release cannot resume the disabled drag");
+}
 void clockEaseOutAndRetarget() {
     detail::AnimationClock clock; std::int64_t now = 0;
     clock.timeSource([&] { return std::chrono::steady_clock::time_point{std::chrono::milliseconds(now)}; });
@@ -408,28 +438,86 @@ void clockEaseOutAndRetarget() {
     clock.finishAll(); check(!clock.active("c"), "finish_all drops every track");
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"keyboard step slides the thumb", keyboardStepSlidesTheThumb},
-        {"focus dot and thumb size hold while sliding", focusDotAndThumbSizeHoldWhileTheThumbSlides},
-        {"held key turns from the displayed position", heldKeyTurnsFromTheDisplayedPosition},
-        {"Home and End slide", homeAndEndSlide},
-        {"track click slides, release keeps the slide", trackClickSlidesAndReleaseKeepsTheSlide},
-        {"drag follows the hand, release slides", dragFollowsTheHandAndReleaseSlidesToTheTick},
-        {"press then drag away follows the hand", pressThenDragAwayFollowsTheHand},
-        {"interrupted drag returns at once", interruptedDragReturnsToTheTickAtOnce},
-        {"release after the track moved starts from the drawn thumb", releaseAfterTheTrackMovedSlidesFromTheDrawnThumb},
-        {"click-drag threshold scales with dpi", theClickDragThresholdScalesWithDpi},
-        {"undo and redo keys do not touch a slider", undoAndRedoKeysDoNotTouchASlider},
-        {"other value changes land at once", otherValueChangesLandAtOnce},
-        {"motion off and system setting play nothing", motionOffAndSystemSettingPlayNothing},
-        {"presentation motion is validated", presentationMotionIsValidatedAndCompared},
-        {"switching off asks for a final frame", switchingOffAsksForAFinalFrame},
-        {"hidden window ends and prevents slides", hiddenWindowEndsAndPreventsSlides},
-        {"no time source means instant", withoutATimeSourceChangesAreInstant},
-        {"removal ends the slide", removalEndsTheSlide},
-        {"animating query agrees between entries", animatingQueryAgreesBetweenEntries},
-        {"clock ease-out and retarget", clockEaseOutAndRetarget},
-    };
-    return test::run("animation", cases);
+TEST(animation, keyboard_step_slides_the_thumb) {
+    keyboardStepSlidesTheThumb();
+}
+
+TEST(animation, focus_dot_and_thumb_size_hold_while_sliding) {
+    focusDotAndThumbSizeHoldWhileTheThumbSlides();
+}
+
+TEST(animation, held_key_turns_from_the_displayed_position) {
+    heldKeyTurnsFromTheDisplayedPosition();
+}
+
+TEST(animation, Home_and_End_slide) {
+    homeAndEndSlide();
+}
+
+TEST(animation, track_click_slides_release_keeps_the_slide) {
+    trackClickSlidesAndReleaseKeepsTheSlide();
+}
+
+TEST(animation, drag_follows_the_hand_release_slides) {
+    dragFollowsTheHandAndReleaseSlidesToTheTick();
+}
+
+TEST(animation, press_then_drag_away_follows_the_hand) {
+    pressThenDragAwayFollowsTheHand();
+}
+
+TEST(animation, interrupted_drag_returns_at_once) {
+    interruptedDragReturnsToTheTickAtOnce();
+}
+
+TEST(animation, release_after_the_track_moved_starts_from_the_drawn_thumb) {
+    releaseAfterTheTrackMovedSlidesFromTheDrawnThumb();
+}
+
+TEST(animation, click_drag_threshold_scales_with_dpi) {
+    theClickDragThresholdScalesWithDpi();
+}
+
+TEST(animation, undo_and_redo_keys_do_not_touch_a_slider) {
+    undoAndRedoKeysDoNotTouchASlider();
+}
+
+TEST(animation, other_value_changes_land_at_once) {
+    otherValueChangesLandAtOnce();
+}
+
+TEST(animation, motion_off_and_system_setting_play_nothing) {
+    motionOffAndSystemSettingPlayNothing();
+}
+
+TEST(animation, presentation_motion_is_validated) {
+    presentationMotionIsValidatedAndCompared();
+}
+
+TEST(animation, switching_off_asks_for_a_final_frame) {
+    switchingOffAsksForAFinalFrame();
+}
+
+TEST(animation, hidden_window_ends_and_prevents_slides) {
+    hiddenWindowEndsAndPreventsSlides();
+}
+
+TEST(animation, no_time_source_means_instant) {
+    withoutATimeSourceChangesAreInstant();
+}
+
+TEST(animation, removal_ends_the_slide) {
+    removalEndsTheSlide();
+}
+
+TEST(animation, disabling_during_a_slider_press_ends_the_drag) {
+    disablingDuringSliderPressEndsDrag();
+}
+
+TEST(animation, animating_query_agrees_between_entries) {
+    animatingQueryAgreesBetweenEntries();
+}
+
+TEST(animation, clock_ease_out_and_retarget) {
+    clockEaseOutAndRetarget();
 }

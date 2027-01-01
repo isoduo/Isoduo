@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 #include "component_type.hpp"
 // Context menu (#85) through the public core interface: attach, open, query, keyboard, execute,
@@ -23,6 +24,93 @@ struct MemoryClipboard final : Clipboard {
         return {Status::ok, {}, *content};
     }
 };
+struct CallbackClipboard final : Clipboard {
+    std::function<void()> onRead;
+    int reads = 0;
+    bool writeText(std::u16string_view) override { return true; }
+    Query<std::u16string> readText() override {
+        ++reads;
+        if (onRead) onRead();
+        return {Status::ok, {}, u"paste"};
+    }
+};
+
+void clipboardDisablesMenuTarget() {
+    CallbackClipboard clipboard;
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    detail::access(ui).setClipboard(&clipboard);
+    const auto field = test::requireValue(ui.addTextField({.id="field"}));
+    Result disabled;
+    clipboard.onRead = [&] { disabled = field.enable(false); };
+    const auto opened = ui.openContextMenu(field);
+    check(bool(disabled) && clipboard.reads == 1, "clipboard disabled the target in one read");
+    check(opened.status == Status::disabled && ui.contextMenu().status == Status::hidden,
+          "a disabled target cannot publish a menu after clipboard probing");
+}
+
+void capturedMenuCommandKeepsItsPopup() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto first = test::requireValue(ui.addButton({.id = "first"}));
+    const auto second = test::requireValue(ui.addButton({.id = "second"}));
+    const auto reader = test::requireValue(ui.addLabel({.id = "reader"}));
+    int originalCalls = 0, replacementCalls = 0;
+    check(bool(ui.addContextMenu(first, {{.id = "run", .label = u"First", .action = [&](const MenuContext&) {
+        ++originalCalls;
+        return Result{};
+    }}})), "attach original command");
+    check(bool(ui.addContextMenu(second, {{.id = "run", .label = u"Second", .action = [&](const MenuContext&) {
+        ++replacementCalls;
+        return Result{};
+    }}})), "attach command to the other target");
+    bool armed = false;
+    Result nested;
+    check(bool(reader.connectSource([&] {
+        if (std::exchange(armed, false)) nested = ui.openContextMenu(second);
+        return std::u16string(u"reader");
+    })), "install semantic capture reader");
+    const auto subscription = test::requireValue(ui.semantics().subscribe([](const SemanticEvent&) {}));
+    check(bool(ui.openContextMenu(first)), "open the original popup");
+    armed = true;
+    const auto result = ui.invokeMenuItem("run");
+    check(bool(nested) && !armed, "semantic capture opened the other popup");
+    check(result.status == Status::notFound && originalCalls == 0 && replacementCalls == 0,
+          "the original command never dispatches to a replacement popup");
+    const auto popup = test::requireValue(ui.contextMenu());
+    check(popup.target == ComponentHandle{second} && bool(ui.invokeMenuItem("run")) && replacementCalls == 1,
+          "the replacement is still available to a fresh command");
+}
+
+void commandCanReopenAfterClose() {
+    auto owner = test::createUi();
+    auto& ui = *owner;
+    const auto original = test::requireValue(ui.addButton({.id = "original"}));
+    const auto other = test::requireValue(ui.addButton({.id = "other"}));
+    int calls = 0, closes = 0;
+    const auto menuId = test::requireValue(menuNodeId("original"));
+    const auto subscription = test::requireValue(ui.semantics().subscribe([&](const SemanticEvent& event) {
+        if (event.ref.id == menuId && event.kind == SemanticEventKind::menuClosed) ++closes;
+    }));
+    check(bool(ui.addContextMenu(other, {{.id = "other", .label = u"Other"}})), "attach the next popup");
+    check(bool(ui.addContextMenu(original, {{.id = "run", .label = u"Run", .action = [&](const MenuContext& context) {
+        ++calls;
+        check(context.target == ComponentHandle{original} && !test::requireValue(ui.contextMenuOpen()),
+              "the command receives its original target after closing");
+        check(bool(original.remove()) && bool(ui.openContextMenu(other)), "retire the target and open another popup");
+        return Result{Status::invalidValue, u"Command refused"};
+    }}})), "attach the original popup");
+    check(bool(ui.openContextMenu(original)), "open the original popup");
+    const auto result = ui.invokeMenuItem("run");
+    ui.semantics().dispatchEvents();
+    check(result.status == Status::invalidValue && result.message == u"Command refused" && calls == 1 && closes == 1,
+          "completed command keeps its result and closes the original popup once");
+    check(test::requireValue(ui.contextMenu()).target == ComponentHandle{other} &&
+          ui.invokeMenuItem("run").status == Status::notFound && calls == 1,
+          "the nested popup remains open and cannot dispatch the old command");
+}
+
+
 // An editable, immediately written text field over an application-owned model.
 struct Field {
     TextFieldHandle handle;
@@ -48,13 +136,15 @@ const MenuItemSnapshot* findItem(const MenuSnapshot& menu, std::string_view id) 
     return it == menu.items.end() ? nullptr : &*it;
 }
 bool enabled(Ui& ui, std::string_view id) {
-    auto menu = ui.contextMenu();
-    auto item = menu ? findItem(test::requireValue(menu), id) : nullptr;
-    return item && item->enabled;
+    // A closed menu or a missing item is a failure here, never a disabled item.
+    const auto menu = test::requireValue(ui.contextMenu());
+    const auto* item = findItem(menu, id);
+    check(item != nullptr, "the open menu has the item");
+    return item->enabled;
 }
 bool hasVerb(Ui& ui, std::string_view id, Verb verb) {
-    auto node = ui.semantics().get({std::string(id)});
-    return node && std::find(test::requireValue(node).verbs.begin(), test::requireValue(node).verbs.end(), verb) != test::requireValue(node).verbs.end();
+    const auto node = test::requireValue(ui.semantics().get({std::string(id)}));
+    return std::find(node.verbs.begin(), node.verbs.end(), verb) != node.verbs.end();
 }
 std::string highlighted(Ui& ui) {
     auto menu = ui.contextMenu();
@@ -559,8 +649,11 @@ void itemsCanChangeWhileTheMenuIsOpen() {
 Frame layoutOf(Ui& ui, int width, int height, ScrollState& scroll, float scale = 1.f) {
     test::FakeMeasure measure;
     std::vector<layout::Node> nodes;
-    for (const auto& component : core(ui).components())
-        if (component.kind != ComponentKind::label && component.page != "dialog") nodes.push_back(layout::component(core(ui).layoutHandle(component.id)));
+    auto& state = core(ui);
+    state.readComponentsInOrder([&](const auto& component) {
+        if (component.kind != ComponentKind::label && component.page != "dialog")
+            nodes.push_back(layout::component(state.layoutHandle(component.id)));
+    });
     return arrange(layout::column(std::move(nodes), 8), ui, webAppearance(), measure, width, height, scale, scroll);
 }
 
@@ -670,7 +763,7 @@ void multiLineFieldMenuHangsFromTheCaretLine() {
     const auto* panel = frame.menuPanel();
     check(panel && caret.y > field->view.text.y && panel->bounds.x == caret.x && panel->bounds.y == caret.y + caret.h, "it hangs from the second line's caret, under that line");
     ui.closeContextMenu();
-    check(bool(core(ui).menuPointerOpen("note", std::nullopt, 2, {30, 30})) && core(ui).edit("note")->selection.caret == 2, "right button moves the caret to the point");
+    check(bool(core(ui).menuPointerOpen("note", std::nullopt, 2, {30, 30})) && core(ui).editSnapshot("note")->selection.caret == 2, "right button moves the caret to the point");
     ui.invokeMenuItem("isoduo.paste");
     check(*model == u"fix\nyrst\nsecond\nthird", "paste inserts the clipboard text with its line break at the caret");
     // Copy and cut over a selection that spans lines: the same functions as the shortcuts, so the clipboard seam
@@ -694,7 +787,7 @@ void semanticTreeShowsMenuAndItemsWhileOpen() {
     const auto menuId = test::requireValue(menuNodeId("note"));
     {
         auto before = tree.children({"note"});
-        check(!tree.get({menuId}) && std::find(test::requireValue(before).begin(), test::requireValue(before).end(), NodeRef{menuId}) == test::requireValue(before).end(), "no menu node while closed");
+        check(tree.get({menuId}).status == Status::notFound && std::find(test::requireValue(before).begin(), test::requireValue(before).end(), NodeRef{menuId}) == test::requireValue(before).end(), "no menu node while closed");
     }
     check(hasVerb(ui, "note", Verb::contextMenu), "a text field offers the context_menu verb");
     check(bool(tree.perform({"note"}, Verb::contextMenu)) && test::requireValue(ui.contextMenuOpen()), "perform(context_menu) opens the menu");
@@ -713,7 +806,7 @@ void semanticTreeShowsMenuAndItemsWhileOpen() {
     check(line && test::requireValue(line).role == Role::menuSeparator && !test::requireValue(line).focusable, "a separator node");
     check(tree.perform({menuId, OptionValue{"isoduo.select_all"}}, Verb::focus).status == Status::ok && highlighted(ui) == "isoduo.select_all", "focus on an item highlights it");
     check(test::requireValue(tree.get({menuId, OptionValue{"isoduo.select_all"}})).focused && !test::requireValue(tree.get({"note"})).focused, "keyboard focus belongs to the item, not the field");
-    check(bool(tree.perform({menuId, OptionValue{"isoduo.select_all"}}, Verb::invoke)) && !test::requireValue(ui.contextMenuOpen()) && !tree.get({menuId}), "invoke runs the item and the nodes vanish");
+    check(bool(tree.perform({menuId, OptionValue{"isoduo.select_all"}}, Verb::invoke)) && !test::requireValue(ui.contextMenuOpen()) && tree.get({menuId}).status == Status::notFound, "invoke runs the item and the nodes vanish");
     check(test::requireValue(tree.get({"note"})).focused && test::requireValue(tree.get({"note"})).textSelection->caret == 5 && test::requireValue(tree.get({"note"})).textSelection->anchor == 0, "focus is back on the field, with everything selected");
     tree.perform({"note"}, Verb::contextMenu);
     check(bool(tree.perform({menuId}, Verb::cancel)) && !test::requireValue(ui.contextMenuOpen()), "cancel on the menu closes it");
@@ -829,34 +922,114 @@ void queuedTextEventsIdentifyOriginalFields() {
 }
 }
 
-int main() {
-    std::cout << std::unitbuf;
-    static const test::Case cases[] = {
-        {"attach modes: append, replace, off", attachModesAppendReplaceAndOff},
-        {"other components have no menu until one is attached", otherComponentsHaveNoMenuUntilOneIsAttached},
-        {"menu closes by Escape, Alt, F10 and deactivation", menuClosesByEscapeAltF10AndDeactivation},
-        {"every way of closing a menu announces menu_closed", everyWayOfClosingAnnouncesMenuClosed},
-        {"removing the component announces menu_closed", removingTheComponentAnnouncesMenuClosed},
-        {"menu cannot open or survive when the component cannot act", menuCannotOpenOrSurviveWhenTheComponentCannotAct},
-        {"list menu selects the row and hands it to the application", listMenuSelectsTheRowAndHandsItToTheApplication},
-        {"items can change while the menu is open", itemsCanChangeWhileTheMenuIsOpen},
-        {"menu panel sits beside the pointer, flips and scrolls", menuPanelSitsBesideThePointerFlipsAndScrolls},
-        {"keyboard position follows the caret and the current row", keyboardPositionFollowsTheCaretAndTheCurrentRow},
-        {"multi-line field menu hangs from the caret line", multiLineFieldMenuHangsFromTheCaretLine},
-        {"semantic tree shows menu and items while open", semanticTreeShowsMenuAndItemsWhileOpen},
-        {"semantic events announce opening, focus and closing", semanticEventsAnnounceOpeningFocusAndClosing},
-        {"rapid menu transitions reach one subscriber in order", rapidMenuTransitionsReachOneSubscriberInOrder},
-        {"queued text events retain both edits", queuedTextEventsRetainBothEdits},
-        {"queued text events identify original fields", queuedTextEventsIdentifyOriginalFields},
-        {"text field menu has the Windows edit items", textFieldMenuHasTheWindowsEditItems},
-        {"items are unavailable when they cannot act", itemsAreUnavailableWhenTheyCannotAct},
-        {"read-only field only copies and selects", readOnlyFieldOnlyCopiesAndSelects},
-        {"built-in items match their shortcuts", builtInItemsMatchTheirShortcuts},
-        {"rich field menu adds bold italic underline", richFieldMenuAddsBoldItalicUnderline},
-        {"style items match their shortcuts", styleItemsMatchTheirShortcuts},
-        {"underline shares its quick key with undo", underlineSharesItsQuickKeyWithUndo},
-        {"keyboard moves, skips lines and wraps", keyboardMovesSkipsLinesAndWraps},
-        {"quick keys run unique and cycle shared letters", quickKeysRunUniqueAndCycleSharedLetters},
-    };
-    return test::run("context_menu", cases);
+TEST(context_menu, captured_menu_command_keeps_its_popup) {
+    capturedMenuCommandKeepsItsPopup();
+}
+
+TEST(context_menu, command_can_reopen_after_close) {
+    commandCanReopenAfterClose();
+}
+
+TEST(context_menu, clipboard_disables_menu_target) {
+    clipboardDisablesMenuTarget();
+}
+
+TEST(context_menu, attach_modes_append_replace_off) {
+    attachModesAppendReplaceAndOff();
+}
+
+TEST(context_menu, other_components_have_no_menu_until_one_is_attached) {
+    otherComponentsHaveNoMenuUntilOneIsAttached();
+}
+
+TEST(context_menu, menu_closes_by_Escape_Alt_F10_and_deactivation) {
+    menuClosesByEscapeAltF10AndDeactivation();
+}
+
+TEST(context_menu, every_way_of_closing_a_menu_announces_menu_closed) {
+    everyWayOfClosingAnnouncesMenuClosed();
+}
+
+TEST(context_menu, removing_the_component_announces_menu_closed) {
+    removingTheComponentAnnouncesMenuClosed();
+}
+
+TEST(context_menu, menu_cannot_open_or_survive_when_the_component_cannot_act) {
+    menuCannotOpenOrSurviveWhenTheComponentCannotAct();
+}
+
+TEST(context_menu, list_menu_selects_the_row_and_hands_it_to_the_application) {
+    listMenuSelectsTheRowAndHandsItToTheApplication();
+}
+
+TEST(context_menu, items_can_change_while_the_menu_is_open) {
+    itemsCanChangeWhileTheMenuIsOpen();
+}
+
+TEST(context_menu, menu_panel_sits_beside_the_pointer_flips_and_scrolls) {
+    menuPanelSitsBesideThePointerFlipsAndScrolls();
+}
+
+TEST(context_menu, keyboard_position_follows_the_caret_and_the_current_row) {
+    keyboardPositionFollowsTheCaretAndTheCurrentRow();
+}
+
+TEST(context_menu, multi_line_field_menu_hangs_from_the_caret_line) {
+    multiLineFieldMenuHangsFromTheCaretLine();
+}
+
+TEST(context_menu, semantic_tree_shows_menu_and_items_while_open) {
+    semanticTreeShowsMenuAndItemsWhileOpen();
+}
+
+TEST(context_menu, semantic_events_announce_opening_focus_and_closing) {
+    semanticEventsAnnounceOpeningFocusAndClosing();
+}
+
+TEST(context_menu, rapid_menu_transitions_reach_one_subscriber_in_order) {
+    rapidMenuTransitionsReachOneSubscriberInOrder();
+}
+
+TEST(context_menu, queued_text_events_retain_both_edits) {
+    queuedTextEventsRetainBothEdits();
+}
+
+TEST(context_menu, queued_text_events_identify_original_fields) {
+    queuedTextEventsIdentifyOriginalFields();
+}
+
+TEST(context_menu, text_field_menu_has_the_Windows_edit_items) {
+    textFieldMenuHasTheWindowsEditItems();
+}
+
+TEST(context_menu, items_are_unavailable_when_they_cannot_act) {
+    itemsAreUnavailableWhenTheyCannotAct();
+}
+
+TEST(context_menu, read_only_field_only_copies_and_selects) {
+    readOnlyFieldOnlyCopiesAndSelects();
+}
+
+TEST(context_menu, built_in_items_match_their_shortcuts) {
+    builtInItemsMatchTheirShortcuts();
+}
+
+TEST(context_menu, rich_field_menu_adds_bold_italic_underline) {
+    richFieldMenuAddsBoldItalicUnderline();
+}
+
+TEST(context_menu, style_items_match_their_shortcuts) {
+    styleItemsMatchTheirShortcuts();
+}
+
+TEST(context_menu, underline_shares_its_quick_key_with_undo) {
+    underlineSharesItsQuickKeyWithUndo();
+}
+
+TEST(context_menu, keyboard_moves_skips_lines_and_wraps) {
+    keyboardMovesSkipsLinesAndWraps();
+}
+
+TEST(context_menu, quick_keys_run_unique_and_cycle_shared_letters) {
+    quickKeysRunUniqueAndCycleSharedLetters();
 }

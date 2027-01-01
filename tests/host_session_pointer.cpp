@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Pointer and drag behavior as every desktop host gets it: a HostSession on a fake window. The real-window tests keep
 // only the translation of native messages into these calls. The cases on the edit form also carry the keys that go with
 // its pointer cases: opening a dropdown, toggling a checkbox, choosing a radio option.
@@ -40,7 +41,7 @@ struct World {
         send(PointerAction::rightPress, x, y);
         send(PointerAction::rightRelease, x, y);
     }
-    Selection selection(std::string_view id) { return claim.state().edit(id)->selection; }
+    Selection selection(std::string_view id) { return claim.state().editSnapshot(id)->selection; }
 };
 
 template <class Handle> const Placement& placed(const auto& world, const Handle& handle) {
@@ -642,6 +643,22 @@ void sliderPressCanceledByItsWriteStartsNoDrag() {
     world.click(buttonX, buttonY);
     check(page.runs == 1, "The slider is no longer dragged, so the button's release reaches it");
 }
+void nestedPressReplacesSliderPress() {
+    DragPage page;
+    auto& world = page.world;
+    const auto [buttonX, buttonY] = center(placed(world, page.button).bounds);
+    int writes = 0;
+    page.onWrite = [&] {
+        ++writes;
+        world.session.cancelPointer();
+        world.send(PointerAction::press, buttonX, buttonY);
+    };
+    const auto [x, y] = page.onTrack();
+    world.send(PointerAction::press, x, y);
+    check(writes == 1 && page.volume != 50 && world.window.captured, "The slider write completes and the nested press captures");
+    world.send(PointerAction::release, buttonX, buttonY);
+    check(page.runs == 1 && !world.window.captured, "The release belongs to the nested button press");
+}
 
 void closingDuringTheCaptureOfATextPressLetsGoOfThePointer() {
     DragPage page;
@@ -789,35 +806,126 @@ void tripleClickSelectsTheParagraphUnderThePointer() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"outside_click_closes_the_dropdown_and_reaches_what_is_under_it",
-         outsideClickClosesTheDropdownAndReachesWhatIsUnderIt},
-        {"disabled_components_take_no_click", disabledComponentsTakeNoClick},
-        {"drag_keeps_its_hover_until_the_release", dragKeepsItsHoverUntilTheRelease},
-        {"right_release_opens_the_menu_at_the_pointer", rightReleaseOpensTheMenuAtThePointer},
-        {"right_click_keeps_a_selection_it_lands_in", rightClickKeepsASelectionItLandsIn},
-        {"disabled_menu_rows_and_separators_keep_the_menu_open", disabledMenuRowsAndSeparatorsKeepTheMenuOpen},
-        {"menu_clicks_leave_focus_where_it_belongs", menuClicksLeaveFocusWhereItBelongs},
-        {"click_and_drag_work_across_lines", clickAndDragWorkAcrossLines},
-        {"held_second_press_drags_by_words", heldSecondPressDragsByWords},
-        {"canceled_text_drag_stops_repeating_and_selecting", canceledTextDragStopsRepeatingAndSelecting},
-        {"canceled_thumb_drag_leaves_the_scroll", canceledThumbDragLeavesTheScroll},
-        {"press_hits_the_frame_its_hover_leaves", pressHitsTheFrameItsHoverLeaves},
-        {"press_hits_the_frame_its_popup_close_leaves", pressHitsTheFrameItsPopupCloseLeaves},
-        {"popup_close_that_closes_the_host_ends_the_press", popupCloseThatClosesTheHostEndsThePress},
-        {"press_canceled_while_focus_moves_ends_without_acting", pressCanceledWhileFocusMovesEndsWithoutActing},
-        {"action_that_closes_the_host_ends_the_pointer_event", actionThatClosesTheHostEndsThePointerEvent},
-        {"text_press_canceled_during_its_capture_starts_no_drag", textPressCanceledDuringItsCaptureStartsNoDrag},
-        {"slider_press_canceled_by_its_write_starts_no_drag", sliderPressCanceledByItsWriteStartsNoDrag},
-        {"closing_during_the_capture_of_a_text_press_lets_go_of_the_pointer",
-         closingDuringTheCaptureOfATextPressLetsGoOfThePointer},
-        {"closing_during_the_write_of_a_slider_press_lets_go_of_the_pointer",
-         closingDuringTheWriteOfASliderPressLetsGoOfThePointer},
-        {"dropdown_keys_and_clicks_choose_only_the_draft", dropdownKeysAndClicksChooseOnlyTheDraft},
-        {"checkbox_and_radio_group_take_keys_and_clicks", checkboxAndRadioGroupTakeKeysAndClicks},
-        {"disabled_name_takes_neither_click_nor_text", disabledNameTakesNeitherClickNorText},
-        {"triple_click_selects_the_paragraph_under_the_pointer", tripleClickSelectsTheParagraphUnderThePointer},
-    };
-    return test::run("host_session_pointer", cases);
+// Legacy case: outside_click_closes_the_dropdown_and_reaches_what_is_under_it
+TEST(HostSessionPointer, outsideClickClosesTheDropdownAndReachesWhatIsUnderIt) {
+    outsideClickClosesTheDropdownAndReachesWhatIsUnderIt();
+}
+
+// Legacy case: disabled_components_take_no_click
+TEST(HostSessionPointer, disabledComponentsTakeNoClick) {
+    disabledComponentsTakeNoClick();
+}
+
+// Legacy case: drag_keeps_its_hover_until_the_release
+TEST(HostSessionPointer, dragKeepsItsHoverUntilTheRelease) {
+    dragKeepsItsHoverUntilTheRelease();
+}
+
+// Legacy case: right_release_opens_the_menu_at_the_pointer
+TEST(HostSessionPointer, rightReleaseOpensTheMenuAtThePointer) {
+    rightReleaseOpensTheMenuAtThePointer();
+}
+
+// Legacy case: right_click_keeps_a_selection_it_lands_in
+TEST(HostSessionPointer, rightClickKeepsASelectionItLandsIn) {
+    rightClickKeepsASelectionItLandsIn();
+}
+
+// Legacy case: disabled_menu_rows_and_separators_keep_the_menu_open
+TEST(HostSessionPointer, disabledMenuRowsAndSeparatorsKeepTheMenuOpen) {
+    disabledMenuRowsAndSeparatorsKeepTheMenuOpen();
+}
+
+// Legacy case: menu_clicks_leave_focus_where_it_belongs
+TEST(HostSessionPointer, menuClicksLeaveFocusWhereItBelongs) {
+    menuClicksLeaveFocusWhereItBelongs();
+}
+
+// Legacy case: click_and_drag_work_across_lines
+TEST(HostSessionPointer, clickAndDragWorkAcrossLines) {
+    clickAndDragWorkAcrossLines();
+}
+
+// Legacy case: held_second_press_drags_by_words
+TEST(HostSessionPointer, heldSecondPressDragsByWords) {
+    heldSecondPressDragsByWords();
+}
+
+// Legacy case: canceled_text_drag_stops_repeating_and_selecting
+TEST(HostSessionPointer, canceledTextDragStopsRepeatingAndSelecting) {
+    canceledTextDragStopsRepeatingAndSelecting();
+}
+
+// Legacy case: canceled_thumb_drag_leaves_the_scroll
+TEST(HostSessionPointer, canceledThumbDragLeavesTheScroll) {
+    canceledThumbDragLeavesTheScroll();
+}
+
+// Legacy case: press_hits_the_frame_its_hover_leaves
+TEST(HostSessionPointer, pressHitsTheFrameItsHoverLeaves) {
+    pressHitsTheFrameItsHoverLeaves();
+}
+
+// Legacy case: press_hits_the_frame_its_popup_close_leaves
+TEST(HostSessionPointer, pressHitsTheFrameItsPopupCloseLeaves) {
+    pressHitsTheFrameItsPopupCloseLeaves();
+}
+
+// Legacy case: popup_close_that_closes_the_host_ends_the_press
+TEST(HostSessionPointer, popupCloseThatClosesTheHostEndsThePress) {
+    popupCloseThatClosesTheHostEndsThePress();
+}
+
+// Legacy case: press_canceled_while_focus_moves_ends_without_acting
+TEST(HostSessionPointer, pressCanceledWhileFocusMovesEndsWithoutActing) {
+    pressCanceledWhileFocusMovesEndsWithoutActing();
+}
+
+// Legacy case: action_that_closes_the_host_ends_the_pointer_event
+TEST(HostSessionPointer, actionThatClosesTheHostEndsThePointerEvent) {
+    actionThatClosesTheHostEndsThePointerEvent();
+}
+
+// Legacy case: text_press_canceled_during_its_capture_starts_no_drag
+TEST(HostSessionPointer, textPressCanceledDuringItsCaptureStartsNoDrag) {
+    textPressCanceledDuringItsCaptureStartsNoDrag();
+}
+
+// Legacy case: slider_press_canceled_by_its_write_starts_no_drag
+TEST(HostSessionPointer, sliderPressCanceledByItsWriteStartsNoDrag) {
+    sliderPressCanceledByItsWriteStartsNoDrag();
+}
+
+// Legacy case: closing_during_the_capture_of_a_text_press_lets_go_of_the_pointer
+TEST(HostSessionPointer, closingDuringTheCaptureOfATextPressLetsGoOfThePointer) {
+    closingDuringTheCaptureOfATextPressLetsGoOfThePointer();
+}
+
+// Legacy case: closing_during_the_write_of_a_slider_press_lets_go_of_the_pointer
+TEST(HostSessionPointer, closingDuringTheWriteOfASliderPressLetsGoOfThePointer) {
+    closingDuringTheWriteOfASliderPressLetsGoOfThePointer();
+}
+
+// Legacy case: dropdown_keys_and_clicks_choose_only_the_draft
+TEST(HostSessionPointer, dropdownKeysAndClicksChooseOnlyTheDraft) {
+    dropdownKeysAndClicksChooseOnlyTheDraft();
+}
+
+// Legacy case: checkbox_and_radio_group_take_keys_and_clicks
+TEST(HostSessionPointer, checkboxAndRadioGroupTakeKeysAndClicks) {
+    checkboxAndRadioGroupTakeKeysAndClicks();
+}
+
+// Legacy case: disabled_name_takes_neither_click_nor_text
+TEST(HostSessionPointer, disabledNameTakesNeitherClickNorText) {
+    disabledNameTakesNeitherClickNorText();
+}
+
+TEST(HostSessionPointer, nestedPressReplacesSliderPress) {
+    nestedPressReplacesSliderPress();
+}
+
+// Legacy case: triple_click_selects_the_paragraph_under_the_pointer
+TEST(HostSessionPointer, tripleClickSelectsTheParagraphUnderThePointer) {
+    tripleClickSelectsTheParagraphUnderThePointer();
 }

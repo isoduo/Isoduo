@@ -29,7 +29,7 @@ Result HostInput::menuPointerOpen(std::string_view id, std::optional<std::size_t
 }
 void HostInput::closePopup() { ui_.closePopup(); }
 
-const EditSession* HostInput::edit(std::string_view id) const { return ui_.edit(id); }
+std::optional<EditSession> HostInput::edit(std::string_view id) const { return ui_.hostEdit(id); }
 Result HostInput::compositionUpdate(std::u16string preedit, unsigned caret) {
     return ui_.compositionUpdate(std::move(preedit), caret);
 }
@@ -39,6 +39,8 @@ Result HostInput::compositionCommit(std::u16string_view text, unsigned before, u
 Result HostInput::compositionCancel() { return ui_.compositionCancel(); }
 
 const Id& HostInput::focused() const { return ui_.focused(); }
+std::uint64_t HostInput::focusRevision() const { return ui_.focusRevision(); }
+std::uint64_t HostInput::textSession() const { return ui_.textSession(); }
 const Component* HostInput::find(std::string_view id) const { return ui_.find(id); }
 ComponentHandle HostInput::layoutHandle(std::string_view id) { return ui_.layoutHandle(id); }
 bool HostInput::retiredComponent(const ComponentHandle& handle) const { return ui_.retiredComponent(handle); }
@@ -50,6 +52,14 @@ void HostInput::tooltipClock(std::function<std::uint64_t()> clock) { ui_.tooltip
 std::optional<std::uint64_t> HostInput::tooltipDeadline() const { return ui_.tooltipDeadline(); }
 void HostInput::refreshTooltips() { ui_.refreshTooltips(); }
 bool HostInput::animationRunning() const { return ui_.animationRunning(); }
+void HostInput::setWindowHidden(bool hidden) { ui_.setWindowHidden(hidden); }
+void HostInput::withFrameTime(std::optional<std::chrono::steady_clock::time_point> time,
+                              const std::function<void(std::chrono::steady_clock::time_point)>& prepare) {
+    const UiState::HostFrame sample(ui_, time);
+    prepare(sample.time());
+}
+void HostInput::dispatchFrames() { ui_.dispatchFrames(); }
+bool HostInput::rendererFailed() const { return ui_.rendererFailed(); }
 bool HostInput::framesReady() const { return ui_.framesReady(); }
 bool HostInput::hasFrameRequests() const { return ui_.hasFrameRequests(); }
 void HostInput::finishAnimations() { ui_.finishAnimations(); }

@@ -133,10 +133,12 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     std::exception_ptr postFailure;
     std::size_t rejectedPosts = 0;
     bool accepting = true;
-    Id spaceTextTarget;
+    std::optional<std::uint64_t> spaceTextFocus;
     bool focused = false, attached = false, dirty = true, closing = false, running = false;
+    bool closingRequest = false;
     bool reportingStop = false;
     bool hidden = false;
+    bool hasPresentedFrame = false;
     std::uint64_t retryAt = 0;
     bool painting = false;
     struct WorkScope {
@@ -167,7 +169,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
     void updateIme(const std::optional<ImeState>& state, bool externalChange) override {
         window->updateIme(state, externalChange);
     }
-    void stopTimers() override { retryAt = 0; } // the pending X11 frame retry
+    void stopTimers() override { retryAt = 0; }
     void discardFrame() override { window->discardFrame(); }
     std::unique_ptr<Renderer> createRenderer() override {
         if (config.renderBackend == RenderBackendKind::vulkan) {
@@ -312,14 +314,14 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         }
         for (; rejected != 0; --rejected) {
             checkPostFailure();
-            if (closing || ui.stopReason()) break;
+            if (closing || ui.stopReason() || claim.status() != Status::ok) break;
             // The worker already wrote the debug message.
             claim.state().rejectUsage("Desktop::post", emptyPostMessage, {}, false);
         }
         for (auto& item : work) {
             checkPostFailure();
-            if (closing || ui.stopReason()) break;
-            claim.state().callApplication(Stop{"post"}, std::array<bool*, 0>{}, item);
+            if (closing || ui.stopReason() || claim.status() != Status::ok) break;
+            if (!claim.state().callApplication(Stop{"post"}, std::array<bool*, 0>{}, item)) break;
         }
     }
     void configureFont() {
@@ -356,42 +358,45 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         hostSession.syncIme(focused && !closing && !recovery.failed(), externalChange);
     }
     void paint() {
+        const bool retryingFirstFrame = retryAt && pacesFrames();
         retryAt = 0;
         auto& state = access(ui);
-        UiState::HostFrame clock(state);
         WorkScope work(painting);
         try {
-            arrangeIfNeeded();
-            if (ui.stopReason()) return;
-            state.dispatchFrames();
-            if (closing || hidden || recovery.failed() || ui.stopReason()) return;
-            const bool transitionFrame = hostSession.beginAnimationFrame();
-            if (!dirty && !transitionFrame) {
-                if (state.framesReady() && config.backend == DesktopBackendKind::wayland) {
+            const auto prepared = hostSession.prepareFrame(std::exchange(dirty, false), hidden,
+                                                           HostSession::FrameOpportunity::singlePass);
+            if (closing) return;
+            using Disposition = HostSession::FrameDisposition;
+            if (prepared.disposition == Disposition::complete) {
+                if (prepared.scheduleFrame && pacesFrames()) {
                     window->requestFrame();
                     window->deferFrame();
                 }
                 return;
             }
-            dirty = false;
-            arrangeIfNeeded();
-            if (ui.stopReason()) return;
+            if (prepared.disposition != Disposition::draw) return;
+            // A handoff satisfies redraws through the final layout. Keep work raised by that layout.
+            dirty = prepared.redrawNextFrame;
             const auto listStart = measureFrame ? PerfClock::now() : PerfClock::time_point{};
             const auto [width, height, scale] = hostSession.geometry();
             prepareAtlas(scale);
             RendererTestHooks::injectInternalError(hooks, RendererTestHooks::InternalErrorSite::displayList);
             std::optional<RecordingCanvas> recording;
             try {
-                recording.emplace(width, height, state.effectivePalette(appearance).background);
-                paintDesktop(*recording, hostSession.frame(), scale, focused, ui, appearance, text, measure);
+                hostSession.drawPreparedFrame(prepared, [&] {
+                    recording.emplace(width, height, state.effectivePalette(appearance).background);
+                    paintDesktop(*recording, hostSession.frame(), scale, focused, ui, appearance, text, measure);
+                });
             } catch (...) {
                 // A failed application callback has already recorded the first stop reason.
                 claim.stop(StopReasonKind::internalError, "Linux event dispatch", std::current_exception());
                 return;
             }
             const auto& canvas = *recording;
-            if (closing || ui.stopReason()) return;
-            window->requestFrame();
+            if (closing || hidden || recovery.failed() || ui.stopReason()) return;
+            // A first-buffer retry can already have a callback queued for
+            // the commit that attaches the buffer.
+            if (!retryingFirstFrame || window->prepareFrame()) window->requestFrame();
             if (measureFrame) {
                 const auto beforeDelay = PerfClock::now();
                 if (paintDelay.count()) std::this_thread::sleep_for(paintDelay);
@@ -406,13 +411,21 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             } else {
                 recovery.renderer()->draw(canvas.list, width, height);
             }
+            hasPresentedFrame = true;
             if (!ui.stopReason() && observeFrame) observeFrame(hostSession.frame(), hostSession.geometry());
             if (!ui.stopReason() && observePaint) observePaint(hostSession.frame(), canvas.list);
         } catch (const DeferredFrame&) {
             if (ui.stopReason()) return;
             dirty = true;
-            window->deferFrame();
-            if (config.backend == DesktopBackendKind::x11) retryAt = nowMs() + 16;
+            if (pacesFrames() && !hasPresentedFrame) {
+                // Wayland cannot pace an unmapped surface. Keep the callback
+                // pending for the first buffer commit and retry the dirty frame
+                // after yielding to the event loop.
+                retryAt = nowMs() + 16;
+            } else {
+                window->deferFrame();
+                if (!pacesFrames()) retryAt = nowMs() + 16;
+            }
         } catch (const FrameError& error) {
             if (ui.stopReason()) return;
             recovery.fail(error);
@@ -448,17 +461,27 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             invalidateFrame();
             return;
         case Kind::destroyed: closing = true; return;
-        case Kind::close:
+        case Kind::close: {
+            if (closingRequest || closing || claim.status() != Status::ok) return;
+            closingRequest = true;
+            struct ResetClose {
+                bool& pending;
+                ~ResetClose() { pending = false; }
+            } reset{closingRequest};
             hostSession.finishComposition();
-            if (ui.stopReason()) return;
-            if (!config.onCloseRequested ||
-                claim.state().callApplication(Stop{"onCloseRequested"}, std::array<bool*, 0>{},
-                                              [&] { return config.onCloseRequested(desktop); }) == CloseDecision::close)
+            if (closing || ui.stopReason() || claim.status() != Status::ok) return;
+            auto decision = std::optional{CloseDecision::close};
+            if (config.onCloseRequested)
+                decision = claim.state().callApplication(Stop{"onCloseRequested"}, std::array<bool*, 0>{},
+                                                        [&] { return config.onCloseRequested(desktop); });
+            if (decision == CloseDecision::close && !ui.stopReason() && claim.status() == Status::ok)
                 closing = true;
             return;
+        }
         case Kind::focus:
             if (!event.focused) {
                 hostSession.finishComposition();
+                if (closing || ui.stopReason() || claim.status() != Status::ok) return;
                 hostSession.stopIme();
             }
             focused = event.focused;
@@ -467,7 +490,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
                 // A recovery prompt can take focus while the last frame is frozen.
                 if (!recovery.failed()) state.closePopup();
                 state.cancelInput();
-                spaceTextTarget.clear();
+                spaceTextFocus.reset();
                 hostSession.cancelPointer();
             }
             invalidateFrame();
@@ -477,7 +500,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
             return;
         case Kind::visibility:
             hidden = !event.visible;
-            claim.state().setWindowHidden(hidden);
+            hostSession.setFrameHidden(hidden);
             claim.state().windowActive(focused && !hidden);
             if (hidden) hostSession.cancelPointer();
             invalidateFrame();
@@ -494,7 +517,7 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
                                   .nativeMessage = utf8FromUtf16(result.message)});
             }
             // A paste or a cut changes the field here, after the frame of the input that asked for it.
-            invalidateFrame();
+            if (!closing && !ui.stopReason() && claim.status() == Status::ok) invalidateFrame();
             return;
         }
         default: break;
@@ -513,31 +536,34 @@ struct Desktop::Impl : RendererRecovery::Host, HostSession::Window {
         // Escape cancels a composition and does nothing else.
         if (event.kind == Kind::keyDown && event.key.key == Key::escape && hostSession.cancelComposition()) return;
         if (event.kind == Kind::keyDown) arrangeIfNeeded();
-        if (ui.stopReason()) return;
+        if (closing || ui.stopReason() || claim.status() != Status::ok) return;
         const auto previous = state.focused();
+        const auto focusRevision = state.focusRevision();
         if (event.kind == Kind::keyDown) {
             const bool menu = state.menuOpen();
             if (event.key.key == Key::space && !event.key.repeat) {
                 const auto* component = state.find(previous);
-                spaceTextTarget = !menu && component && componentType(component->kind).selectsText() ? previous : Id{};
+                spaceTextFocus = !menu && component && componentType(component->kind).selectsText()
+                    ? std::optional{focusRevision} : std::nullopt;
             }
             state.keyDown(event.key);
+            if (closing || ui.stopReason() || claim.status() != Status::ok) return;
             // Keyboard navigation can change retained viewport offsets or the
             // selection without an invalidation from the component.
             invalidateFrame();
             hostSession.revealRowCursor(event.key.key);
-            const bool typingSpace = event.key.key != Key::space || (!spaceTextTarget.empty() && spaceTextTarget == previous);
-            if (!closing && typingSpace && previous == state.focused() && !event.text.empty() && event.text.front() >= u' ' &&
+            const bool typingSpace = event.key.key != Key::space || spaceTextFocus == focusRevision;
+            if (typingSpace && focusRevision == state.focusRevision() && !event.text.empty() && event.text.front() >= u' ' &&
                 event.text.front() != u'\x7f') state.textInput(event.text);
         } else {
-            if (event.key.key == Key::space) spaceTextTarget.clear();
+            if (event.key.key == Key::space) spaceTextFocus.reset();
             state.keyUp(event.key.key);
         }
         hostSession.afterInput(previous);
     }
     bool frameReady() {
         if (hidden || recovery.failed() || nowMs() < retryAt) return false;
-        return (dirty || hostSession.animationDue()) && window->prepareFrame();
+        return (dirty || hostSession.animationDue()) && ((retryAt && pacesFrames()) || window->prepareFrame());
     }
     int delay() {
         if (recovery.failed()) return -1;

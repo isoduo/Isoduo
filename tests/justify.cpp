@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "core_internal.hpp"
 #include "component_type.hpp"
 #include "justify.hpp"
@@ -346,7 +347,7 @@ void clicksAndDragsLandOnTheDrawnCharactersOfAJustifiedLine() {
     auto& host = detail::access(ui);
     check(bool(host.focus("t")), "Focus the field");
     host.select("t", 0, 0);
-    check(test::requireValue(laid.frame.selectTo(ui, handle, x + 52, y1)) && host.edit("t")->selection.anchor == 0 && host.edit("t")->selection.caret == 12, "A drag into the second line selects up to the character under the pointer");
+    check(test::requireValue(laid.frame.selectTo(ui, handle, x + 52, y1)) && host.editSnapshot("t")->selection.anchor == 0 && host.editSnapshot("t")->selection.caret == 12, "A drag into the second line selects up to the character under the pointer");
     // The selection highlight is drawn from stop to stop: line 0 whole, line 1 up to 50.25 px.
     Laid after(ui, handle, 190);
     auto probe = painted(ui, after.frame, handle, "t");
@@ -364,11 +365,11 @@ void verticalKeysAndTheInputMethodFollowTheStretchedPositions() {
     check(bool(host.keyDown({.key = Key::up})), "Up");
     // The stretched line's stops: 2 * 16.75 = 33.5 is the nearest to 32, so the caret lands before the third character.
     Laid above(ui, handle, 190);
-    check(host.edit("t")->selection.caret == 11, "Up keeps the drawn x: the nearest stop of the stretched line");
+    check(host.editSnapshot("t")->selection.caret == 11, "Up keeps the drawn x: the nearest stop of the stretched line");
     check(bool(host.keyDown({.key = Key::down})), "Down");
     Laid below(ui, handle, 190);
     // From stop 33.5 down to the last line, whose stops are 0, 16, 32: the nearest is 32, the end.
-    check(host.edit("t")->selection.caret == 20, "And back to the end of the last line");
+    check(host.editSnapshot("t")->selection.caret == 20, "And back to the end of the last line");
     // The input method anchors at the caret as drawn.
     host.select("t", 3, 3);
     Laid laid(ui, handle, 190);
@@ -594,7 +595,7 @@ void aDoubleClickOnAJustifiedLineSelectsTheWordUnderThePointer() {
             host.textPointerDown("t", detail::placementTextHit(laid.frame, "t", x, y), detail::placementTextCell(laid.frame, "t", x, y), x, y, false);
             now += 100;
             host.textPointerDown("t", detail::placementTextHit(laid.frame, "t", x, y), detail::placementTextCell(laid.frame, "t", x, y), x, y, false);
-            const auto s = host.edit("t")->selection;
+            const auto s = host.editSnapshot("t")->selection;
             return TextSpan{std::min(s.anchor, s.caret), std::max(s.anchor, s.caret)};
         };
         check(doubleClickOn(12) == TextSpan{12, 15}, "A double click on the drawn 'ee' selects ee and the space after it");
@@ -713,7 +714,7 @@ void aCompositionOnAJustifiedLineIsAnchoredAtTheStretchedCaret() {
         check(bool(host.compositionUpdate(u"測", 1)), "Start a composition of one character");
         Laid laid(ui, handle, 190);
         const auto* p = laid.frame.find(handle);
-        const auto* session = host.edit("t");
+        const auto session = host.editSnapshot("t");
         check(session && session->composing && session->visibleCaret() == 4, "The caret is after the preedit character (visible offset 4)");
         // 21 characters now: nine on the first line, 6 px spare over eight gaps, so the stop before character k is 16.75 * k.
         const float wrap = static_cast<float>(p->view.text.w - inset);
@@ -846,32 +847,98 @@ void everySubjectStretchesEveryNonLastLineFlushInEveryCombination() {
     check(stretchedLines > 200, "The driver really exercised stretched lines");
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"a justified label spreads Chinese evenly between characters", aJustifiedLabelSpreadsChineseEvenlyBetweenTheCharacters},
-        {"the automatic method keeps English words whole and widens spaces", theAutomaticMethodKeepsEnglishWordsWholeAndWidensSpaces},
-        {"full-width punctuation keeps its width and takes a share", fullWidthPunctuationKeepsItsWidthAndTakesAShareLikeACharacter},
-        {"the spaces method only widens spaces", theSpacesMethodOnlyWidensSpacesAndAChineseLineStaysLeft},
-        {"nowhere to stretch stays left; trailing spaces get nothing", aLineWithNowhereToStretchStaysLeftAndTrailingSpacesGetNothing},
-        {"the per-character method spreads Latin letters, no ligature", thePerCharacterMethodSpreadsLatinLettersAndNeverDrawsALigature},
-        {"per-character cuts inside a ligature cluster, the others do not", thePerCharacterMethodCutsInsideALigatureClusterAndTheOthersDoNot},
-        {"per-character keeps kerning and cuts at clusters", thePerCharacterMethodKeepsKerningAndCutsAtClusters},
-        {"distribute stretches the last line and a single line", theDistributeAlignmentStretchesTheLastLineAndASingleLine},
-        {"a multi-code-point character is never cut", aCharacterMadeOfSeveralCodePointsIsNeverCut},
-        {"a justified multi-line field stretches wrapped lines to the wrap edge", aJustifiedMultiLineFieldStretchesEachWrappedLineToTheWrapEdge},
-        {"clicks and drags land on the drawn characters", clicksAndDragsLandOnTheDrawnCharactersOfAJustifiedLine},
-        {"vertical keys and the input method follow the stretched positions", verticalKeysAndTheInputMethodFollowTheStretchedPositions},
-        {"a justified single-line field looks left-aligned", aJustifiedSingleLineFieldLooksLeftAligned},
-        {"a field refuses distribute and a label accepts it", aFieldRefusesDistributeAndALabelAcceptsIt},
-        {"the justification method is readable and settable everywhere", theJustificationMethodIsReadableAndSettableEverywhere},
-        {"a run-time change restretches the next frame", aRunTimeChangeRestretchesTheNextFrame},
-        {"the user setting draws stretched text left, keeping the properties", theUserSettingDrawsStretchedTextLeftButKeepsTheProperties},
-        {"a justified rich line keeps caret, selection, hits, glyphs and underline together", aJustifiedRichLineKeepsCaretSelectionHitsGlyphsAndUnderlineTogether},
-        {"a double click on a justified line selects the word under the pointer", aDoubleClickOnAJustifiedLineSelectsTheWordUnderThePointer},
-        {"a vertical label with justify or distribute reads from the top", aVerticalLabelWithJustifyOrDistributeReadsFromTheTop},
-        {"plain justified text is drawn at the stretched positions at every scale", plainJustifiedTextIsDrawnAtTheStretchedPositionsAtEveryScale},
-        {"a composition on a justified line is anchored at the stretched caret", aCompositionOnAJustifiedLineIsAnchoredAtTheStretchedCaret},
-        {"every subject stretches every non-last line flush in every combination", everySubjectStretchesEveryNonLastLineFlushInEveryCombination},
-    };
-    return test::run("justify", cases);
+TEST(justify, a_justified_label_spreads_Chinese_evenly_between_characters) {
+    aJustifiedLabelSpreadsChineseEvenlyBetweenTheCharacters();
+}
+
+TEST(justify, the_automatic_method_keeps_English_words_whole_and_widens_spaces) {
+    theAutomaticMethodKeepsEnglishWordsWholeAndWidensSpaces();
+}
+
+TEST(justify, full_width_punctuation_keeps_its_width_and_takes_a_share) {
+    fullWidthPunctuationKeepsItsWidthAndTakesAShareLikeACharacter();
+}
+
+TEST(justify, the_spaces_method_only_widens_spaces) {
+    theSpacesMethodOnlyWidensSpacesAndAChineseLineStaysLeft();
+}
+
+TEST(justify, nowhere_to_stretch_stays_left_trailing_spaces_get_nothing) {
+    aLineWithNowhereToStretchStaysLeftAndTrailingSpacesGetNothing();
+}
+
+TEST(justify, the_per_character_method_spreads_Latin_letters_no_ligature) {
+    thePerCharacterMethodSpreadsLatinLettersAndNeverDrawsALigature();
+}
+
+TEST(justify, per_character_cuts_inside_a_ligature_cluster_the_others_do_not) {
+    thePerCharacterMethodCutsInsideALigatureClusterAndTheOthersDoNot();
+}
+
+TEST(justify, per_character_keeps_kerning_and_cuts_at_clusters) {
+    thePerCharacterMethodKeepsKerningAndCutsAtClusters();
+}
+
+TEST(justify, distribute_stretches_the_last_line_and_a_single_line) {
+    theDistributeAlignmentStretchesTheLastLineAndASingleLine();
+}
+
+TEST(justify, a_multi_code_point_character_is_never_cut) {
+    aCharacterMadeOfSeveralCodePointsIsNeverCut();
+}
+
+TEST(justify, a_justified_multi_line_field_stretches_wrapped_lines_to_the_wrap_edge) {
+    aJustifiedMultiLineFieldStretchesEachWrappedLineToTheWrapEdge();
+}
+
+TEST(justify, clicks_and_drags_land_on_the_drawn_characters) {
+    clicksAndDragsLandOnTheDrawnCharactersOfAJustifiedLine();
+}
+
+TEST(justify, vertical_keys_and_the_input_method_follow_the_stretched_positions) {
+    verticalKeysAndTheInputMethodFollowTheStretchedPositions();
+}
+
+TEST(justify, a_justified_single_line_field_looks_left_aligned) {
+    aJustifiedSingleLineFieldLooksLeftAligned();
+}
+
+TEST(justify, a_field_refuses_distribute_and_a_label_accepts_it) {
+    aFieldRefusesDistributeAndALabelAcceptsIt();
+}
+
+TEST(justify, the_justification_method_is_readable_and_settable_everywhere) {
+    theJustificationMethodIsReadableAndSettableEverywhere();
+}
+
+TEST(justify, a_run_time_change_restretches_the_next_frame) {
+    aRunTimeChangeRestretchesTheNextFrame();
+}
+
+TEST(justify, the_user_setting_draws_stretched_text_left_keeping_the_properties) {
+    theUserSettingDrawsStretchedTextLeftButKeepsTheProperties();
+}
+
+TEST(justify, a_justified_rich_line_keeps_caret_selection_hits_glyphs_and_underline_together) {
+    aJustifiedRichLineKeepsCaretSelectionHitsGlyphsAndUnderlineTogether();
+}
+
+TEST(justify, a_double_click_on_a_justified_line_selects_the_word_under_the_pointer) {
+    aDoubleClickOnAJustifiedLineSelectsTheWordUnderThePointer();
+}
+
+TEST(justify, a_vertical_label_with_justify_or_distribute_reads_from_the_top) {
+    aVerticalLabelWithJustifyOrDistributeReadsFromTheTop();
+}
+
+TEST(justify, plain_justified_text_is_drawn_at_the_stretched_positions_at_every_scale) {
+    plainJustifiedTextIsDrawnAtTheStretchedPositionsAtEveryScale();
+}
+
+TEST(justify, a_composition_on_a_justified_line_is_anchored_at_the_stretched_caret) {
+    aCompositionOnAJustifiedLineIsAnchoredAtTheStretchedCaret();
+}
+
+TEST(justify, every_subject_stretches_every_non_last_line_flush_in_every_combination) {
+    everySubjectStretchesEveryNonLastLineFlushInEveryCombination();
 }

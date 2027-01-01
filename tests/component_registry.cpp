@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // Component types are told apart only by what the registry says about them (#93). This suite pins what a built-in
 // type does today (key policy, semantic roles, verbs, debug names) through public seams, and runs a
 // registered test-only type through the same dispatch points. `--print` writes the observed tables instead of checking them.
@@ -14,6 +15,7 @@
 #include "fake_measure.hpp"
 #include "check.hpp"
 #include <algorithm>
+#include <concepts>
 #include <cstring>
 #include <iterator>
 #include <iostream>
@@ -303,15 +305,32 @@ template <class Layer> concept Invokes = requires(Layer& c) { c.invoke(); };
 template <class Layer> concept Enables = requires(Layer& c) { c.enable(true); };
 template <class Layer> concept Invalidates = requires(Layer& c) { c.invalidate(); };
 template <class Layer> concept Removes = requires(Layer& c) { c.removeSelf(); };
-template <class Layer> concept Relabels = requires(Layer& c) { c.component().label = u""; };
+template <class Layer> concept ExposesRecord = requires(Layer& c) { c.component(); };
+template <class Layer> concept ExposesState = requires(Layer& c) { c.template state<detail::InstanceState>(); };
+template <class Layer> concept ExposesField = requires(Layer& c) { fieldAt<CheckboxHandle>(c); };
+template <class Layer> concept ExposesPopupCleanup = requires(Layer& c) {
+    c.clearPopupInstanceCandidate([](detail::ComponentWrite::Instance&) {});
+};
+template <class Record> concept ExposesLayoutPointer = requires(const Record& record) { record.operator->(); };
+template <class Record> concept ExposesLayoutReference = requires(const Record& record) {
+    requires std::is_reference_v<decltype(*record)>;
+};
+static_assert(!ExposesState<const detail::ComponentRead> && !ExposesState<detail::ComponentWrite>);
+static_assert(!ExposesField<const detail::ComponentRead> && !ExposesField<detail::ComponentWrite>);
+static_assert(!ExposesPopupCleanup<detail::ComponentWrite>);
+static_assert(!ExposesLayoutPointer<detail::LayoutRecord> && !ExposesLayoutReference<detail::LayoutRecord>);
+static_assert(std::same_as<decltype(std::declval<const detail::ComponentRead::Instance&>().state<detail::InstanceState>()),
+                           const detail::InstanceState*>);
+static_assert(std::same_as<decltype(std::declval<detail::ComponentWrite::Instance&>().state<detail::InstanceState>()),
+                           detail::InstanceState*>);
 static_assert(std::is_base_of_v<detail::ComponentRead, detail::ComponentWrite>);
 static_assert(!std::is_convertible_v<detail::ComponentRead, detail::ComponentWrite>);
 static_assert(Looks<const detail::ComponentRead> && Looks<detail::ComponentWrite>);
 static_assert(!Focuses<const detail::ComponentRead> && !Invokes<const detail::ComponentRead> && !Enables<const detail::ComponentRead>);
 static_assert(!Invalidates<const detail::ComponentRead> && !Removes<const detail::ComponentRead>);
-static_assert(!Relabels<detail::ComponentRead> && !Relabels<const detail::ComponentWrite>);
+static_assert(!ExposesRecord<detail::ComponentRead> && !ExposesRecord<detail::ComponentWrite>);
 static_assert(Focuses<detail::ComponentWrite> && Invokes<detail::ComponentWrite> && Enables<detail::ComponentWrite>);
-static_assert(Invalidates<detail::ComponentWrite> && Removes<detail::ComponentWrite> && Relabels<detail::ComponentWrite>);
+static_assert(Invalidates<detail::ComponentWrite> && Removes<detail::ComponentWrite>);
 // Neither layer hands a module the way past it (ADR 0024). The read layer makes no typed handle, whose operations change the
 // component, not even through the type's own dispatch; only the write layer does. No context or usage error shows the
 // UI environment behind it, and deriving from a layer reaches neither that nor the component's mutable state.
@@ -359,7 +378,42 @@ template <class Field> concept ExposesEditingState =
     requires(Field& f) { f.past_; } || requires(Field& f) { f.future_; };
 static_assert(!ExposesEditingState<detail::TextFieldState>);
 static_assert(std::is_same_v<decltype(std::declval<detail::TextFieldState&>().editing()), const EditSession&>);
-static_assert(std::is_same_v<decltype(std::declval<detail::UiState&>().edit("field")), const EditSession*>);
+template <class State> concept ExposesEditPointer = requires(State& ui) {
+    requires std::is_pointer_v<decltype(ui.edit("field"))>;
+};
+static_assert(!ExposesEditPointer<detail::UiState>);
+static_assert(std::is_same_v<decltype(std::declval<detail::UiState&>().editSnapshot("field")),
+                             std::optional<EditSession>>);
+
+using IdentityOperation = detail::Operation<Result(*)(const detail::ComponentRead&, const detail::UsageError&),
+                                            Result(*)(detail::ComponentWrite&)>;
+template <class State, class Key> concept RunsOperation = requires(State& ui, const Key& key, IdentityOperation op) {
+    ui.runOperation(key, detail::CallChannel::typed, op);
+};
+template <class State, class Key> concept PerformsDeclaration = requires(State& ui, const Key& key, IdentityOperation op) {
+    ui.performDeclared(key, op);
+};
+static_assert(RunsOperation<detail::UiState, detail::ComponentIdentity>);
+// The semantic channel exercises declared operations through ComponentWrite::perform.
+static_assert(!PerformsDeclaration<detail::UiState, detail::ComponentIdentity>);
+static_assert(!RunsOperation<detail::UiState, Id> && !RunsOperation<detail::UiState, detail::ComponentLookup>);
+static_assert(!PerformsDeclaration<detail::UiState, Id> && !PerformsDeclaration<detail::UiState, detail::ComponentLookup>);
+static_assert(!std::is_constructible_v<detail::ComponentIdentity, Id, std::weak_ptr<void>>);
+static_assert(!std::is_constructible_v<detail::ComponentWrite, detail::ComponentRead>);
+template <class Coordinator> concept AdmitsWithoutLifetime = requires(Coordinator& coordinator, const Id& id) {
+    coordinator.admission(id, false);
+};
+static_assert(!AdmitsWithoutLifetime<detail::OperationCoordinator>);
+template <class State> concept ExposesInstanceLookup = requires(State& ui, const Id& id) {
+    ui.readInstance(id);
+} || requires(State& ui, const Id& id) {
+    ui.writeInstance(id);
+} || requires(State& ui, const Id& id) {
+    ui.template instanceState<detail::InstanceState>(id);
+};
+static_assert(!ExposesInstanceLookup<detail::UiState>);
+static_assert(std::is_same_v<decltype(std::declval<const detail::ComponentRead&>().valueDrag()),
+                             std::optional<detail::ValueDrag>>);
 
 template <class Layer> concept ReadsPages = requires(Layer& c, const ComponentHandle& handle) {
     c.eligiblePageMember(handle); c.pageHasError(0); c.focusInPage(0);
@@ -381,7 +435,8 @@ using PageMember = decltype(detail::PagesState::pages)::value_type;
 static_assert(std::is_same_v<decltype(PageMember::members), std::vector<Id>>, "The page state holds member handles, which change components");
 // The same state holds the callbacks that write or notify. A check step sees a state as const and must neither run one nor
 // take it out to run later; it may ask whether there is one, and read the data source.
-static_assert(std::is_same_v<decltype(std::declval<const detail::ComponentRead&>().state<detail::PagesState>()), const detail::PagesState*>);
+static_assert(std::is_same_v<decltype(std::declval<const detail::ComponentRead::Instance&>().state<detail::PagesState>()),
+                             const detail::PagesState*>);
 // Whether what was found in a state gives the callback itself: as it is, or through get() or hold().
 template <class Found, class Callback> concept Gives =
     std::is_constructible_v<Callback, Found> || requires(Found found) { found.get(); } || requires(Found found) { found.hold(); };
@@ -394,26 +449,40 @@ using PageChange = std::function<void(OptionValue, OptionValue)>;
 using Draw = std::function<Result(const DrawingEnvironment&)>;
 using FrameCallback = std::shared_ptr<std::function<Result(const FrameInfo&)>>;
 using CheckboxWrite = std::function<Result(const Change<CheckboxHandle>&)>;
-using Disconnect = std::function<void()>;
 ISODUO_KEPT(detail::PagesState, changed, PageChange);
 ISODUO_KEPT(detail::DrawingAreaState, draw, Draw);
 ISODUO_KEPT(detail::DrawingAreaState, frame, FrameCallback);
 ISODUO_KEPT(detail::CheckboxConnection, immediate, CheckboxWrite);
 ISODUO_KEPT(detail::CheckboxConnection, confirmed, CheckboxWrite);
-ISODUO_KEPT(detail::CheckboxConnection, disconnect, Disconnect);
 ISODUO_KEPT(detail::TextFieldState, immediate, detail::TextFieldWrite);
 ISODUO_KEPT(detail::TextFieldState, confirmed, detail::TextFieldWrite);
-ISODUO_KEPT(detail::TextFieldState, disconnect, Disconnect);
 #undef ISODUO_KEPT
 #undef ISODUO_FOUND
 // A copy of a connection would be one a check step may change, so there is none.
 static_assert(!std::is_copy_constructible_v<detail::CheckboxConnection> && !std::is_copy_constructible_v<detail::TextFieldState>);
-// Reading the source is a check step's to do; subscribing to it is not.
-template <class Connection> concept ReadsSource = requires(const Connection& c) { (*c.source.read.hold())(); };
-template <class Connection> concept SubscribesSource = requires(const Connection& c, std::function<void()> changed) { c.source.subscribe(changed); };
-static_assert(ReadsSource<detail::CheckboxConnection> && ReadsSource<detail::TextFieldState>);
-static_assert(!SubscribesSource<detail::CheckboxConnection> && !SubscribesSource<detail::TextFieldState>);
-static_assert(!std::is_constructible_v<Source<bool>, decltype((std::declval<const detail::CheckboxConnection&>().source))>);
+// A check step can read the installed source. Replacement and cleanup require mutable state.
+template <class State, class Value> concept ReadsSource =
+    requires(State& field, const detail::ComponentRead& component, std::string_view site) {
+        { field.source.read(component, site) } -> std::same_as<typename detail::ReadConnection<Value>::ReadResult>;
+    };
+template <class State, class Value> concept ReplacesSource =
+    requires(State& field, detail::ComponentWrite& component, Source<Value> source, std::string_view site) {
+        field.source.replace(component, std::move(source), site);
+    };
+template <class State> concept UnsubscribesSource = requires(State& field) { field.source.unsubscribe(); };
+template <class State, class Value> constexpr bool checksReadConnection() {
+    using Connection = detail::ReadConnection<Value>;
+    static_assert(std::same_as<decltype((std::declval<State&>().source)), Connection&>);
+    static_assert(std::same_as<decltype((std::declval<const State&>().source)), const Connection&>);
+    static_assert(ReadsSource<State, Value> && ReadsSource<const State, Value>);
+    static_assert(!ReplacesSource<State, Value> && !ReplacesSource<const State, Value>);
+    static_assert(UnsubscribesSource<State> && !UnsubscribesSource<const State>);
+    static_assert(!std::is_copy_constructible_v<Connection>);
+    static_assert(!std::is_constructible_v<Source<Value>, const Connection&>);
+    return true;
+}
+static_assert(checksReadConnection<detail::CheckboxConnection, bool>());
+static_assert(checksReadConnection<detail::TextFieldState, RichText>());
 struct LayeredState final : detail::InstanceState {
     int stored = 3;
     detail::InstalledRead<int> source;
@@ -436,24 +505,32 @@ public:
     }
     Result keyDown(detail::ComponentWrite& c, KeyPress) const override {
         ++keyPresses;
-        c.state<LayeredState>()->stored += 1;
+        if (auto access = c.updateInstance("Layered::keyDown", [](detail::ComponentWrite::Instance& instance) -> Result {
+                ++instance.state<LayeredState>()->stored;
+                return {};
+            }); !access) return access;
         c.invalidate();
         return {};
     }
     void pointerDown(detail::ComponentWrite& c, std::optional<std::size_t>) const override { ++presses; pressedId = c.id(); }
     void describe(const detail::ComponentRead& c, ComponentSnapshot& s) const override {
-        const auto* state = c.state<LayeredState>();
-        s.numericValue = state->stored;
+        detail::InstalledRead<int> source;
+        if (!c.inspectInstance("Layered::describe", [&](const detail::ComponentRead::Instance& instance, bool) -> Result {
+                const auto& state = *instance.state<LayeredState>();
+                s.numericValue = state.stored;
+                source = state.source;
+                return {};
+            })) return;
         s.range = SliderRange{0, 10, 1};
-        if (state->source) {
-            const auto read = c.readSource(state->source, "Layered::describe: read");
+        if (source) {
+            const auto read = c.readSource(source, "Layered::describe: read");
             if (read) s.numericValue = *read;
         }
     }
     void describeAdmissions(const detail::ComponentRead& c, const ComponentSnapshot&, std::vector<detail::Admission>& out) const override {
         if (c.hasAction()) out.push_back(detail::Admission::activate);
     }
-    std::optional<std::u16string> displayText(const detail::ComponentRead& c) const override { return c.component().label + u"!"; }
+    std::optional<std::u16string> displayText(const detail::ComponentRead& c) const override { return c.label() + u"!"; }
     void describeNode(const detail::ComponentRead& c, const ComponentSnapshot&, const NodeRef& ref, NodeSnapshot& n) const override {
         if (ref.item) return;
         if (const auto chord = c.shortcut()) n.acceleratorKey = std::u16string(1, chord->letter) + (chord->ctrl ? u" with Ctrl" : u"");
@@ -475,7 +552,10 @@ public:
             },
             [this, number](detail::ComponentWrite& c) -> Result {
                 ++applied;
-                c.state<LayeredState>()->stored = number;
+                if (auto access = c.updateInstance("Layered::setValue", [number](detail::ComponentWrite::Instance& instance) -> Result {
+                        instance.state<LayeredState>()->stored = number;
+                        return {};
+                    }); !access) return access;
                 c.invalidate();
                 return {};
             }};
@@ -554,7 +634,7 @@ void theReadLayerKeepsTheSameFieldWhenASourceAddsComponents() {
     auto& ui = *uiOwner;
     auto field = test::requireValue(ui.addTextField({.id = "original", .value = u"hello"}));
     check(bool(field.focus()), "the field starts focused");
-    auto read = detail::readOf(detail::access(ui), "original");
+    auto read = detail::readOf(detail::access(ui), {"original"});
     check(read && read->focused() && read->text() == u"hello", "the context starts on the original field");
     check(read->focusable() && read->hasMenu(), "the field accepts focus and has a built-in menu");
     check(bool(ui.addContextMenu(field, {}, MenuMode::off)), "disable just the original field's menu");
@@ -591,23 +671,24 @@ struct ButtonAdder {
     }
 };
 
-// component() names the record the framework holds now, also when application code has moved it since the layer was made.
+// The contexts retain the original identity while application code adds other components.
 void theLayerFindsItsRecordAgainAfterASourceAddsComponents() {
     auto uiOwner = test::createUi();
     auto& ui = *uiOwner;
     auto& host = detail::access(ui);
     test::requireValue(ui.addTextField({.id = "original", .label = u"A label long enough to live on the heap"}));
     test::requireValue(ui.addTextField({.id = "written", .label = u"Another label long enough for the heap"}));
-    const auto read = detail::readOf(host, "original");
+    const auto read = detail::readOf(host, {"original"});
     detail::ComponentWrite write(host, *host.find("written"));
     ButtonAdder adder{ui};
     adder.armed = true;
     check(read && read->readSource(detail::InstalledRead<int>([&] { adder(); return 1; }), "add buttons") == 1,
           "the source ran");
     check(adder.added == 64, "the source added every button");
-    check(&read->component() == host.find("original"), "the read layer names the record where it is now");
-    check(read->component().label == u"A label long enough to live on the heap", "the read layer reads the same field");
-    check(&write.component() == host.find("written"), "the write layer names the record where it is now");
+    check(read->id() == "original", "the read layer still identifies the original");
+    check(read->label() == u"A label long enough to live on the heap", "the read layer reads the same field");
+    check(write.id() == "written" && write.label() == u"Another label long enough for the heap",
+          "the write layer still identifies its original field");
 }
 
 // A type whose describe() reads a source and then asks the same layer about its record.
@@ -624,7 +705,7 @@ public:
         const auto read = c.readSource(source, "AsksAfterItsRead::describe: read");
         if (!read) return;
         s.numericValue = *read;
-        s.name = c.component().label;
+        s.name = c.label();
     }
 };
 constexpr auto asksAfterItsReadKind = static_cast<ComponentKind>(104);
@@ -699,7 +780,9 @@ void theTextFallsBackToTheSameComponentsValueWhenItsSourceFails() {
         auto& ui = *uiOwner;
         auto label = test::requireValue(ui.addLabel({.id = "label", .value = u"A value long enough to live on the heap"}));
         ButtonAdder adder{ui};
+        int reads = 0;
         check(bool(label.connectSource([&] {
+                  ++reads;
                   adder();
                   if (!shown) throw std::runtime_error("source failed");
                   return *shown;
@@ -709,6 +792,42 @@ void theTextFallsBackToTheSameComponentsValueWhenItsSourceFails() {
         check(adder.added == 64, "the source added every button");
         check(text == (shown ? *shown : std::u16string(u"A value long enough to live on the heap")),
               "the source's text, else the label's own value");
+        check(reads == 1, "the text lookup reads its source once");
+        if (!shown) {
+            const auto reason = ui.stopReason();
+            check(reason && reason->kind == StopReasonKind::applicationException &&
+                      reason->where == "Label::displayText: read" && reason->message == "source failed",
+                  "the throwing label source records the stop reason");
+            check(detail::access(ui).text("label").empty() && reads == 1 && ui.stopReason() == reason,
+                  "a subsequent lookup leaves the stopped environment alone");
+        }
+    }
+    for (const bool throwsAfterLookup : {false, true}) {
+        auto uiOwner = test::createUi();
+        auto& ui = *uiOwner;
+        auto outer = test::requireValue(ui.addLabel({.id = "outer", .value = u"Outer stored"}));
+        auto inner = test::requireValue(ui.addLabel({.id = "inner", .value = u"Inner stored"}));
+        int outerReads = 0;
+        int innerReads = 0;
+        bool innerLookupFailed = false;
+        check(bool(inner.connectSource([&]() -> std::u16string {
+                  ++innerReads;
+                  throw std::runtime_error("inner source failed");
+              })), "connect the nested label's source");
+        check(bool(outer.connectSource([&]() -> std::u16string {
+                  ++outerReads;
+                  innerLookupFailed = !ui.semantics().get({"inner"});
+                  if (throwsAfterLookup) throw std::runtime_error("outer source failed");
+                  return u"Outer source";
+              })), "connect the outer label's source");
+        check(detail::access(ui).text("outer").empty(), "a nested label's stop prevents the outer text lookup");
+        check(innerLookupFailed && innerReads == 1 && outerReads == 1, "each admitted lookup reads its source once");
+        const auto reason = ui.stopReason();
+        check(reason && reason->kind == StopReasonKind::applicationException &&
+                  reason->where == "Label::displayText: read" && reason->message == "inner source failed",
+              "the nested label's exception remains the first stop reason");
+        check(detail::access(ui).text("outer").empty() && outerReads == 1 && innerReads == 1 && ui.stopReason() == reason,
+              "a subsequent lookup runs neither source");
     }
 }
 
@@ -794,12 +913,11 @@ void theLayerAnswersForARecordItsSourceRemoved() {
     auto& ui = *uiOwner;
     auto field = test::requireValue(ui.addTextField({.id = "original", .label = u"A label long enough to live on the heap"}));
     test::requireValue(ui.addButton({.id = "stays", .label = u"Stays"}));
-    const auto read = detail::readOf(detail::access(ui), "original");
+    const auto read = detail::readOf(detail::access(ui), {"original"});
     check(read && read->readSource(detail::InstalledRead<bool>([&] { return bool(field.remove()); }), "remove") == true,
           "the source removed the component");
     check(!detail::access(ui).find("original"), "the record is gone");
-    const auto& record = read->component();
-    check(record.id == "original" && record.label.empty() && !record.enabled && record.readOnly,
+    check(read->id() == "original" && read->label().empty() && !read->enabled() && read->readOnly(),
           "a removed component reads as a disabled, read-only one without content");
 }
 
@@ -1243,11 +1361,18 @@ void theReadLayerReadsTheSourceAsApplicationCode() {
     detail::ScopedComponentType registration(layeredKind, layered);
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
     detail::TestProbe::seedTestComponents(host, {{layeredKind, {.id = "layered", .label = u"Layered"}}});
-    auto* state = host.instanceState<LayeredState>("layered");
-    check(state != nullptr, "the framework keeps the state the type created");
-    state->source = detail::InstalledRead<int>([] { return 8; });
+    detail::ComponentWrite context(host, *host.find("layered"));
+    const auto install = [&](detail::InstalledRead<int> source) {
+        check(bool(context.updateInstance("Install layered test source", [&](detail::ComponentWrite::Instance& instance) -> Result {
+            auto* state = instance.state<LayeredState>();
+            check(state != nullptr, "the framework keeps the state the type created");
+            state->source = std::move(source);
+            return {};
+        })), "the layered source was installed");
+    };
+    install(detail::InstalledRead<int>([] { return 8; }));
     check(test::requireValue(ui.semantics().get({"layered"})).numericValue == 8, "the source is read through the read layer");
-    state->source = detail::InstalledRead<int>([]() -> int { throw std::runtime_error("source failed"); });
+    install(detail::InstalledRead<int>([]() -> int { throw std::runtime_error("source failed"); }));
     check(!ui.semantics().get({"layered"}) && host.stopped(), "a source that throws stops the UI environment (ADR 0022), though the layer is read-only");
 }
 
@@ -1291,12 +1416,17 @@ public:
     ComponentHandle handle(const detail::HandleIssuer& c) const override { return c.handle<ButtonHandle>(); }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
-    std::optional<detail::PopupParts> popup(detail::ComponentWrite& c) const override {
-        auto* state = c.state<ChoosingState>();
-        state->events.push_back("popup");
-        return detail::PopupParts{state->scroll, state->reveal, state->candidate, 2};
+    std::optional<detail::PopupParts> popup(const detail::ComponentRead& c) const override {
+        std::optional<detail::PopupParts> parts;
+        c.inspectInstance("Choosing: popup snapshot", [&](const detail::ComponentRead::Instance& instance, bool) -> Result {
+            const auto* state = instance.state<ChoosingState>();
+            state->events.push_back("popup");
+            parts = detail::PopupParts{state->scroll.offset, state->reveal, state->candidate, 2};
+            return {};
+        });
+        return parts;
     }
-    Result focusArrived(detail::ComponentWrite& c) const override { c.state<ChoosingState>()->events.push_back("focus"); return {}; }
+    Result focusArrived(detail::ComponentWrite& c) const override { return record(c, "focus"); }
     bool handlesKey(const detail::ComponentRead&, KeyPress) const override { return true; }
     Result keyDown(detail::ComponentWrite& c, KeyPress key) const override {
         if (key.key == Key::enter) c.openPopup();
@@ -1308,33 +1438,37 @@ public:
         c.armPointer(option, option ? std::optional<OptionValue>(OptionValue{"row" + std::to_string(*option)}) : std::nullopt);
     }
     Result pointerUp(detail::ComponentWrite& c, const detail::PointerRelease& release) const override {
-        c.state<ChoosingState>()->events.push_back("up:" + release.pressedValue.value_or(OptionValue{"none"}).id);
-        return {};
+        return record(c, "up:" + release.pressedValue.value_or(OptionValue{"none"}).id);
     }
     std::optional<OptionValue> menuCursor(const detail::ComponentRead&) const override { return OptionValue{"cursor"}; }
     Result checkMenuItem(const detail::ComponentRead& c, const OptionValue& item) const override {
-        c.state<ChoosingState>()->events.push_back("check:" + item.id);
-        return {};
+        return record(c, "check:" + item.id);
     }
     void menuRowChosen(detail::ComponentWrite& c, const OptionValue& item) const override {
-        c.state<ChoosingState>()->events.push_back("chosen:" + item.id);
+        record(c, "chosen:" + item.id);
     }
     std::optional<Query<OptionValue>> menuRow(const detail::ComponentRead&, std::size_t option) const override {
         return Query<OptionValue>{Status::ok, {}, OptionValue{"row" + std::to_string(option)}};
     }
     bool beginValueDrag(detail::ComponentWrite& c, const Placement&, int, float) const override {
-        c.state<ChoosingState>()->events.push_back("begin");
-        return true;
+        return bool(record(c, "begin"));
     }
     Result valueDragMoved(detail::ComponentWrite& c) const override {
         dragXs.push_back(c.valueDrag()->x);
         return {};
     }
     void valueDragEnded(detail::ComponentWrite& c, const detail::ValueDrag& drag, bool release) const override {
-        c.state<ChoosingState>()->events.push_back(release ? "released" : "interrupted");
+        record(c, release ? "released" : "interrupted");
         if (release && drag.held) c.animate(0.25, 0.75);
     }
     bool transitionLive(const detail::InstanceState*) const override { return live; }
+private:
+    static Result record(const detail::ComponentRead& c, std::string event) {
+        return c.inspectInstance("Choosing: record test event", [&](const detail::ComponentRead::Instance& instance, bool) -> Result {
+            instance.state<ChoosingState>()->events.push_back(std::move(event));
+            return {};
+        });
+    }
 };
 constexpr auto choosingKind = static_cast<ComponentKind>(103);
 
@@ -1343,7 +1477,15 @@ void aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDra
     detail::ScopedComponentType registration(choosingKind, choosing);
     auto uiOwner = test::createUi(); auto& ui = *uiOwner; auto& host = detail::access(ui);
     detail::TestProbe::seedTestComponents(host, {{choosingKind, {.id = "choosing", .label = u"Choosing"}}});
-    const auto events = [&] { return host.instanceState<ChoosingState>("choosing")->events; };
+    const auto events = [&] {
+        const auto context = detail::readOf(host, {"choosing"});
+        std::vector<std::string> result;
+        context->inspectInstance("Read choosing test events", [&](const detail::ComponentRead::Instance& instance, bool) -> Result {
+            result = instance.state<ChoosingState>()->events;
+            return {};
+        });
+        return result;
+    };
     const auto has = [&](const std::string& event) {
         const auto all = events(); return std::find(all.begin(), all.end(), event) != all.end();
     };
@@ -1411,7 +1553,8 @@ public:
         const auto ask = [&](const char* what, bool answer) { log.push_back(std::string(what) + (answer ? " yes" : " no")); };
         ask("page member", c.eligiblePageMember(member).has_value());
         ask("page error", c.pageHasError(0));
-        ask("label error", !c.labelTargetError().empty());
+        const auto error = c.labelTargetError();
+        ask("label error", error && !error->empty());
         ask("focusInPage", c.focusInPage(0));
         ask("menu", c.hasMenu());
         ask("rendererFailed", c.rendererFailed());
@@ -1529,15 +1672,27 @@ void aNavigationListIgnoresAPressOnADisabledRow() {
 // focus, and only the write layer keeps a configuration, takes a scroll position or asks the host for frames.
 template <class Layer> concept Shows = requires(Layer& c) { c.text(); c.focused(); c.rendererFailed(); c.labelTargetError(); };
 template <class Layer> concept KeepsConfiguration = requires(Layer& c) { c.setError(u""); c.setReadOnly(true); c.storeTextFlow(1); };
-template <class Layer> concept TakesScroll = requires(Layer& c) { c.clearVerticalScroll(); c.unsubscribe({}, ""); };
+template <class Layer> concept TakesScroll = requires(Layer& c) { c.clearVerticalScroll(); };
+template <class Layer> concept CancelsSubscription = requires(Layer& c) { c.unsubscribe({}, ""); };
+template <class Layer> concept CreatesSourceNotification = requires(Layer& c) { c.sourceNotification([] { return true; }); };
+static_assert(!CancelsSubscription<detail::ComponentWrite>, "Subscription cancellation belongs to ReadConnection");
+static_assert(!CreatesSourceNotification<detail::ComponentWrite>, "Only ReadConnection supplies notification validity");
+static_assert(!std::is_copy_constructible_v<detail::ReadConnection<bool>>);
+static_assert(!std::is_copy_assignable_v<detail::ReadConnection<bool>>);
 template <class Layer> concept AsksForFrames = requires(Layer& c) { c.scheduleFrames(); c.nextFrameRequest(); };
 static_assert(Shows<const detail::ComponentRead> && Shows<detail::ComponentWrite>);
 static_assert(!KeepsConfiguration<const detail::ComponentRead> && !TakesScroll<const detail::ComponentRead> && !AsksForFrames<const detail::ComponentRead>);
 static_assert(KeepsConfiguration<detail::ComponentWrite> && TakesScroll<detail::ComponentWrite> && AsksForFrames<detail::ComponentWrite>);
 // A text field's editing rules are what the read layer checks; changing its content, view and clipboard is the write layer's.
-template <class Layer> concept ChecksText = requires(Layer& c, const detail::TextFieldState*& field) {
-    c.dictionary(); c.writableText(field, ""); c.writableRichText(field, ""); c.validateTextValue(u"", ""); c.namedColor("red");
+template <class Layer> concept ChecksText = requires(Layer& c) {
+    c.dictionary(); c.writableText(""); c.writableRichText(""); c.validateTextValue(u"", ""); c.namedColor("red");
 };
+template <class Layer> concept ExposesWritableText = requires(Layer& c, const detail::TextFieldState*& field) {
+    c.writableText(field);
+} || requires(Layer& c, const detail::TextFieldState*& field) {
+    c.writableRichText(field);
+};
+static_assert(!ExposesWritableText<const detail::ComponentRead> && !ExposesWritableText<detail::ComponentWrite>);
 template <class Layer> concept EditsText = requires(Layer& c, TextFieldView& view) {
     c.commitReplacement(0, 0, 0, std::u16string{}, nullptr); c.replaceRange(0, 0, u"", nullptr); c.commitStyle({});
     c.writeSelection(detail::ClipboardAction::copy); c.pasteClipboard(); c.deleteSelection(); c.editKey(KeyPress{});
@@ -1560,7 +1715,7 @@ public:
     void builtinMenuEntries(const detail::ComponentRead& c, bool clipboardText, std::vector<detail::MenuEntry>& out) const override {
         asked.push_back(c.id());
         clipboardAsked = clipboardText;
-        out.push_back({"isoduo.menued", c.component().label, u"Ctrl+G", true, false, u'G'});
+        out.push_back({"isoduo.menued", c.label(), u"Ctrl+G", true, false, u'G'});
     }
     Result runBuiltinMenu(detail::ComponentWrite& c, std::string_view command) const override {
         ran.push_back(c.id() + ":" + std::string(command));
@@ -1568,7 +1723,7 @@ public:
         return {};
     }
     std::optional<Rect> keyboardAnchor(const detail::ComponentRead& c, const Placement&, const std::optional<OptionValue>&, int rowInset) const override {
-        return Rect{static_cast<int>(c.component().label.size()), rowInset, 0, 4};
+        return Rect{static_cast<int>(c.label().size()), rowInset, 0, 4};
     }
     void arrange(detail::ComponentLayout& layout) const override { layout.placement.bounds = {0, 0, 80, 30}; }
     void paint(detail::ComponentPaint& paint) const override { paint.fill(paint.placement.bounds, {17, 91, 173}); }
@@ -1635,50 +1790,52 @@ void debugNamesInDiagnostics() {
 #endif
 }
 
+namespace {
+TEST(component_registry, keyPolicyOfEveryBuiltInType) { keyPolicyOfEveryBuiltInType(); }
+TEST(component_registry, semanticsOfEveryBuiltInType) { semanticsOfEveryBuiltInType(); }
+TEST(component_registry, confirmVerbOfEveryBuiltInType) { confirmVerbOfEveryBuiltInType(); }
+TEST(component_registry, builtInTypesNameThemselves) { builtInTypesNameThemselves(); }
+TEST(component_registry, aRegisteredTypeTakesPartInKeysPointerAndSemantics) { aRegisteredTypeTakesPartInKeysPointerAndSemantics(); }
+TEST(component_registry, aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics) { aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics(); }
+TEST(component_registry, anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer) { anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer(); }
+TEST(component_registry, theReadLayerKeepsTheSameFieldWhenASourceAddsComponents) { theReadLayerKeepsTheSameFieldWhenASourceAddsComponents(); }
+TEST(component_registry, theLayerFindsItsRecordAgainAfterASourceAddsComponents) { theLayerFindsItsRecordAgainAfterASourceAddsComponents(); }
+TEST(component_registry, aTypeAsksAboutItsRecordAfterReadingItsSource) { aTypeAsksAboutItsRecordAfterReadingItsSource(); }
+TEST(component_registry, aHorizontalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents) { aHorizontalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents(); }
+TEST(component_registry, aVerticalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents) { aVerticalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents(); }
+TEST(component_registry, theTextFallsBackToTheSameComponentsValueWhenItsSourceFails) { theTextFallsBackToTheSameComponentsValueWhenItsSourceFails(); }
+TEST(component_registry, theVerbsOfABuiltInTypeAreAskedWithoutReadingItsSource) { theVerbsOfABuiltInTypeAreAskedWithoutReadingItsSource(); }
+TEST(component_registry, aPlacedTypeThatReadsItsSourceWhenDescribedSurvivesTheNameCheck) { aPlacedTypeThatReadsItsSourceWhenDescribedSurvivesTheNameCheck(); }
+TEST(component_registry, theLayerAnswersForARecordItsSourceRemoved) { theLayerAnswersForARecordItsSourceRemoved(); }
+TEST(component_registry, aLabelDescribesItselfWhenItsSourceAddsComponents) { aLabelDescribesItselfWhenItsSourceAddsComponents(); }
+TEST(component_registry, aTextFieldDescribesItselfWhenItsNameLabelSourceAddsComponents) { aTextFieldDescribesItselfWhenItsNameLabelSourceAddsComponents(); }
+TEST(component_registry, aProgressBarDescribesItselfWhenItsSourceAddsComponents) { aProgressBarDescribesItselfWhenItsSourceAddsComponents(); }
+TEST(component_registry, aSourceThatRemovesTheArrangedComponentEndsItAfterThePass) { aSourceThatRemovesTheArrangedComponentEndsItAfterThePass(); }
+TEST(component_registry, everyTypeKeepsItsLayoutWhenASourceAddsComponents) { everyTypeKeepsItsLayoutWhenASourceAddsComponents(); }
+TEST(component_registry, everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents) { everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents(); }
+TEST(component_registry, everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents) { everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents(); }
+TEST(component_registry, everyTypeKeepsItsLayoutWhenASourceRemovesAnEarlierComponent) { everyTypeKeepsItsLayoutWhenASourceRemovesAnEarlierComponent(); }
+TEST(component_registry, everyTypeKeepsItsLayoutWhenItsTextMeasureRemovesAnEarlierComponent) { everyTypeKeepsItsLayoutWhenItsTextMeasureRemovesAnEarlierComponent(); }
+TEST(component_registry, aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents) { aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents(); }
+TEST(component_registry, aChangeMadeWhileArrangingIsLaidOutByTheSamePass) { aChangeMadeWhileArrangingIsLaidOutByTheSamePass(); }
+TEST(component_registry, aScrollingLabelStepsByTheSpacingItsTextMeasureLeft) { aScrollingLabelStepsByTheSpacingItsTextMeasureLeft(); }
+TEST(component_registry, theReadLayerReadsTheSourceAsApplicationCode) { theReadLayerReadsTheSourceAsApplicationCode(); }
+TEST(component_registry, aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags) { aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags(); }
+TEST(component_registry, readsStayWithinTheComponentsRelationships) { readsStayWithinTheComponentsRelationships(); }
+TEST(component_registry, aTypeTakesAPressThroughTheContextForms) { aTypeTakesAPressThroughTheContextForms(); }
+TEST(component_registry, aTypeAsksTheFoundationForRevealAndRunsApplicationCode) { aTypeAsksTheFoundationForRevealAndRunsApplicationCode(); }
+TEST(component_registry, activatingAPageFinishesTheEditAndClosesTheMenu) { activatingAPageFinishesTheEditAndClosesTheMenu(); }
+TEST(component_registry, focusingAPageAsksTheHostToRevealIt) { focusingAPageAsksTheHostToRevealIt(); }
+TEST(component_registry, aRemovedMemberLeavesItsPage) { aRemovedMemberLeavesItsPage(); }
+TEST(component_registry, aNavigationListIgnoresAPressOnADisabledRow) { aNavigationListIgnoresAPressOnADisabledRow(); }
+TEST(component_registry, aTypeWrittenAgainstTheComponentContextSuppliesItsMenuAnchorAndRefusals) { aTypeWrittenAgainstTheComponentContextSuppliesItsMenuAnchorAndRefusals(); }
+#ifndef NDEBUG
+TEST(component_registry, debugNamesInDiagnostics) { debugNamesInDiagnostics(); }
+#endif
+}
+
 int main(int argc, char** argv) {
     printing = argc > 1 && std::strcmp(argv[1], "--print") == 0;
-    const test::Case cases[] = {
-        {"key policy of every built-in type", keyPolicyOfEveryBuiltInType},
-        {"semantics of every built-in type", semanticsOfEveryBuiltInType},
-        {"confirm verb of every built-in type", confirmVerbOfEveryBuiltInType},
-        {"built-in types name themselves", builtInTypesNameThemselves},
-        {"a registered type takes part in keys, pointer and semantics", aRegisteredTypeTakesPartInKeysPointerAndSemantics},
-        {"a type written against the component context takes part in keys, pointer and semantics", aTypeWrittenAgainstTheComponentContextTakesPartInKeysPointerAndSemantics},
-        {"an operation checks on the read layer before it applies on the write layer", anOperationChecksOnTheReadLayerBeforeItAppliesOnTheWriteLayer},
-        {"the read layer keeps the same field when a source adds components", theReadLayerKeepsTheSameFieldWhenASourceAddsComponents},
-        {"the layer finds its record again after a source adds components", theLayerFindsItsRecordAgainAfterASourceAddsComponents},
-        {"a type asks about its record after reading its source", aTypeAsksAboutItsRecordAfterReadingItsSource},
-        {"a horizontal label keeps its layout settings when its source adds components", aHorizontalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents},
-        {"a vertical label keeps its layout settings when its source adds components", aVerticalLabelKeepsItsLayoutSettingsWhenItsSourceAddsComponents},
-        {"the text falls back to the same component's value when its source fails", theTextFallsBackToTheSameComponentsValueWhenItsSourceFails},
-        {"the verbs of a built-in type are asked without reading its source", theVerbsOfABuiltInTypeAreAskedWithoutReadingItsSource},
-        {"a placed type that reads its source when described survives the name check", aPlacedTypeThatReadsItsSourceWhenDescribedSurvivesTheNameCheck},
-        {"the layer answers for a record its source removed", theLayerAnswersForARecordItsSourceRemoved},
-        {"a label describes itself when its source adds components", aLabelDescribesItselfWhenItsSourceAddsComponents},
-        {"a text field describes itself when its name label's source adds components", aTextFieldDescribesItselfWhenItsNameLabelSourceAddsComponents},
-        {"a progress bar describes itself when its source adds components", aProgressBarDescribesItselfWhenItsSourceAddsComponents},
-        {"a source that removes the arranged component ends it after the pass", aSourceThatRemovesTheArrangedComponentEndsItAfterThePass},
-        {"every type keeps its layout when a source adds components", everyTypeKeepsItsLayoutWhenASourceAddsComponents},
-        {"every type keeps its layout when a source removes it and adds components", everyTypeKeepsItsLayoutWhenASourceRemovesItAndAddsComponents},
-        {"every type keeps its layout when its text measure adds components", everyTypeKeepsItsLayoutWhenItsTextMeasureAddsComponents},
-        {"every type keeps its layout when a source removes an earlier component", everyTypeKeepsItsLayoutWhenASourceRemovesAnEarlierComponent},
-        {"every type keeps its layout when its text measure removes an earlier component", everyTypeKeepsItsLayoutWhenItsTextMeasureRemovesAnEarlierComponent},
-        {"a scrolling label keeps its row when its text measure adds components", aScrollingLabelKeepsItsRowWhenItsTextMeasureAddsComponents},
-        {"a change made while arranging is laid out by the same pass", aChangeMadeWhileArrangingIsLaidOutByTheSamePass},
-        {"a scrolling label steps by the spacing its text measure left", aScrollingLabelStepsByTheSpacingItsTextMeasureLeft},
-        {"the read layer reads the source as application code", theReadLayerReadsTheSourceAsApplicationCode},
-        {"a type written against the component context takes part in popups, rows, menus and value drags", aTypeWrittenAgainstTheComponentContextTakesPartInPopupsRowsMenusAndValueDrags},
-        {"reads stay within the component relationships", readsStayWithinTheComponentsRelationships},
-        {"a type takes a press through the context forms", aTypeTakesAPressThroughTheContextForms},
-        {"a type asks the foundation for a reveal and runs application code", aTypeAsksTheFoundationForRevealAndRunsApplicationCode},
-        {"activating a page finishes the edit and closes the menu", activatingAPageFinishesTheEditAndClosesTheMenu},
-        {"focusing a page asks the host to reveal it", focusingAPageAsksTheHostToRevealIt},
-        {"a removed member leaves its page", aRemovedMemberLeavesItsPage},
-        {"a navigation list ignores a press on a disabled row", aNavigationListIgnoresAPressOnADisabledRow},
-        {"a type written against the component context supplies its menu, anchor and refusals", aTypeWrittenAgainstTheComponentContextSuppliesItsMenuAnchorAndRefusals},
-#ifndef NDEBUG
-        {"debug names in diagnostics", debugNamesInDiagnostics},
-#endif
-    };
-    return test::run("component_registry", cases);
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }

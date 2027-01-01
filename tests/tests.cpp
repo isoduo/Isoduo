@@ -30,12 +30,14 @@ void coreBehavior(){
     check(name.setValue(std::u16string(4097,u'x')).status==Status::invalidValue,"Oversize text must fail");
     check(test::requireValue(name.describe()).value==u"繁體中文","Rejected writes must preserve value");
     auto& host = detail::access(ui);
-    const auto* session = host.edit("name");
+    const auto identity = host.layoutIdentity(*host.find("name"));
     check(bool(name.focus()) && bool(name.select(1, 3)), "Select the composition range");
     check(bool(host.compositionUpdate(u"\u6e2c", 1)), "Preedit update succeeds");
+    auto session = host.editSnapshot("name");
     check(test::requireValue(session->visible())==u"繁測文"&&session->text==u"繁體中文","Preedit must not replace committed text");
     check(name.setValue(u"x").status==Status::busy,"Semantic write must not interrupt composition");
     check(bool(host.compositionCancel()), "Cancel the preedit through the host");
+    session = host.editSnapshot("name");
     check(session->text==u"繁體中文"&&session->selection.anchor==1&&session->selection.caret==3,"Cancel must retain committed text and selection");
     detail::access(ui).modal(true);
     check(run.invoke().status==Status::blockedByModal&&calls==0,"Modal must block commands");
@@ -46,13 +48,14 @@ void coreBehavior(){
     detail::access(ui).enable("run",true);check(bool(run.invoke())&&calls==1,"Enabled command executes once");
     Status background=Status::ok;
     std::thread worker([&]{background=name.setValue(u"wrong").status;});worker.join();
+    session = host.editSnapshot("name");
     check(background==Status::wrongThread&&session->text==u"繁體中文","Wrong-thread mutation must fail before touching state");
     check(bool(name.setValue(u"A\U00020000B")),"Valid surrogate pair must succeed");
-    EditSession standalone = *session;
+    EditSession standalone = host.editSnapshot("name").value();
     standalone.select(2, 2);
     check(standalone.selection.caret == 1, "Selection cannot split surrogate pair");
     check(name.select(2, 2).status == Status::invalidValue, "A field rejects a split surrogate pair");
-    check(detail::access(ui).edit("name")==session,"Persistent edit identity must survive value changes");
+    check(host.layoutRecord(identity) != nullptr, "Text field instance identity must survive value changes");
     ui.onChange([&]{check(name.setValue(u"recursive").status==Status::busy,"Reentrant change must be rejected");});
     check(bool(name.setValue(u"new")),"Normal callback must finish");
     run.bind([&]{return run.invoke();});
@@ -84,6 +87,45 @@ void publicOperationStopsOnInternalError() {
           "A stopped UI must reject subsequent public operations");
     auto otherOwner = test::createUi(); auto& other = *otherOwner;
     check(bool(other.addButton({.id = "run"})), "Another UI can still accept work");
+}
+void applicationEntryDuringBorrowStopsUi() {
+    using Policy = detail::TestProbe::CallbackPolicy;
+    using Site = detail::TestProbe::BorrowSite;
+    int entriesWithEmptySite = 0;
+    int entriesWithNestedEmptySite = 0;
+    for (auto policy : {Policy::contain, Policy::stop, Policy::stopAndRethrow}) {
+        for (auto site : {Site::named, Site::empty, Site::nestedEmpty}) {
+            auto owner = test::createUi();
+            auto button = test::requireValue(owner->addButton({.id = "run"}));
+            auto& state = detail::access(*owner);
+            int entries = 0;
+            const auto result = detail::TestProbe::callDuringBorrow(state, policy, entries, site);
+            if (entries != 0 && site != Site::named) {
+                (site == Site::empty ? entriesWithEmptySite : entriesWithNestedEmptySite) += entries;
+                continue;
+            }
+            check(entries == 0, "An active component borrow must block application entry");
+            check(result.status == Status::failed, "An attempted application call under a borrow must fail");
+            const auto reason = owner->stopReason();
+            check(reason && reason->kind == StopReasonKind::internalError,
+                  "Borrow violations must stop the UI as framework-internal errors");
+#ifndef NDEBUG
+            const auto label = site == Site::named ? "TestProbe::callDuringBorrow" : "unnamed component borrow";
+            check(reason->where.ends_with(label),
+                  "Debug stop reason must identify the active borrow");
+#endif
+            check(button.invoke().status == Status::failed && owner->stopReason() == reason,
+                  "Subsequent work must keep the first stop reason");
+        }
+    }
+    const auto emptySiteEntries = "Application entries under empty borrow sites: direct=" + std::to_string(entriesWithEmptySite) +
+                                  ", nested=" + std::to_string(entriesWithNestedEmptySite);
+    check(entriesWithEmptySite == 0 && entriesWithNestedEmptySite == 0, emptySiteEntries.c_str());
+    auto other = test::createUi();
+    auto button = test::requireValue(other->addButton({.id = "run"}));
+    int entries = 0;
+    check(bool(button.bind([&] { ++entries; return Result{}; })) && bool(button.invoke()) && entries == 1,
+          "Borrow failure must leave another environment usable");
 }
 void rendererFailureAdmission() {
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -134,7 +176,8 @@ int main(int argc, char** argv){
             std::cout << "PASS " << checks << " checks: case 3-1\n";
             return 0;
         }
-        coreBehavior(); publicOperationStopsOnInternalError(); rendererFailureAdmission(); appearances();
+        coreBehavior(); publicOperationStopsOnInternalError(); applicationEntryDuringBorrowStopsUi();
+        rendererFailureAdmission(); appearances();
         std::cout << "PASS " << checks << " checks: core admission and appearance geometry\n"; return 0;
     } catch (const std::exception& e) {
         std::cerr << "FAIL after " << checks << " checks: " << e.what() << '\n'; return 1;

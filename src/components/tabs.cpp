@@ -14,13 +14,18 @@ template <> struct TypeModule<TabsHandle> {
     // ---- Input.
     // The arrows move the candidate over the enabled pages without activating it.
     static void moveCandidate(ComponentWrite& c, int direction) {
-        auto& t = PageModule::pagesOf(c);
-        int i = static_cast<int>(t.candidate);
-        for (std::size_t n = 0; n < t.pages.size(); ++n) {
-            i = (i + direction + static_cast<int>(t.pages.size())) % static_cast<int>(t.pages.size());
-            if (t.pages[static_cast<std::size_t>(i)].enabled) { t.candidate = static_cast<std::size_t>(i); break; }
-        }
-        c.invalidate();
+        if (c.updateInstance("Tabs::moveCandidate", [&](ComponentWrite::Instance& instance) -> Result {
+            auto& t = PageModule::pagesOf(instance);
+            int i = static_cast<int>(t.candidate);
+            for (std::size_t n = 0; n < t.pages.size(); ++n) {
+                i = (i + direction + static_cast<int>(t.pages.size())) % static_cast<int>(t.pages.size());
+                if (t.pages[static_cast<std::size_t>(i)].enabled) {
+                    t.candidate = static_cast<std::size_t>(i);
+                    break;
+                }
+            }
+            return {};
+        })) c.invalidate();
     }
     // ---- Creation.
     static Result validPages(const ComponentRead& c, const std::vector<TabPage>& pages) {
@@ -68,7 +73,7 @@ public:
     ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<TabsHandle>(); }
     void arrange(ComponentLayout& c) const override {
         const auto read = c.read();
-        auto semantics = *read.describe();
+        auto semantics = c.describe();
         // A tab is tall enough for its ring, and its label starts a ring's thickness from the edge, focused or not.
         const int ring = read.focusRingWidth(c.appearance, c.scale), textX = std::max(scaled(c.scale, c.presentation().gapSmall), ring);
         const int lineHeight = c.measure.lineHeight(c.placement.textSize);

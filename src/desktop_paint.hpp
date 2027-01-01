@@ -15,13 +15,25 @@ struct PaintObservation {
     bool visible = false, popup = false, tooltip = false;
     bool bold = false, italic = false;  // text: the face it was drawn in
 };
-template<class Target> void paintDesktop(Target& canvas, const Frame& frame, float s, bool windowFocused,
+template<class Target> void paintDesktop(Target& canvas, const Frame& arranged, float s, bool windowFocused,
                   Ui& ui, const Appearance& appearance, Text& text, ShapedMeasure& measure,
                   std::vector<PaintObservation>* observations = nullptr) {
     auto& state = access(ui);
     UiState::OperationScope operation(&state);
+    if (state.stopped() || UiState::frameOwner(arranged) != &state) return;
+    // Application code can replace the host's frame while draw-list generation is still using it.
+    const Frame frame = arranged;
     const auto p = state.effectivePalette(appearance);
+    if (state.stopped()) return;
     const Rect whole{0, 0, canvas.width, canvas.height};
+    struct RestoreClip {
+        Target& canvas;
+        Rect whole;
+        ~RestoreClip() { canvas.clip = whole; }
+    } restoreClip{canvas, whole};
+    const auto admitted = [&](const Placement& item) {
+        return !state.stopped() && !state.retiredComponent(item.component);
+    };
     struct PaintAdapter final : ComponentPaint {
         Target& canvas;
         const Rect placementClip;
@@ -42,14 +54,17 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
             else return 0;
         }
         void fill(Rect rect, Color color) override {
+            if (!admitted()) return;
             auto begin=cursor(); canvas.fill(rect, color);
             observe(DrawObservation::Type::fill, {}, rect, color, begin);
         }
         void rounded(Rect rect, int radius, Color color) override {
+            if (!admitted()) return;
             auto begin=cursor(); canvas.rounded(rect, radius, color);
             observe(DrawObservation::Type::rounded, {}, rect, color, begin);
         }
         void overlay(Rect rect, int radius, Color color, unsigned char alpha) override {
+            if (!admitted()) return;
             auto begin=cursor();
             if constexpr (std::is_same_v<Target, RecordingCanvas>) canvas.overlay(rect, radius, color, alpha);
             else if (radius > 0) canvas.rounded(rect, radius, color, alpha);
@@ -58,6 +73,7 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
         }
         void clip(Rect rect) override { canvas.clip = intersect(placementClip, rect); }
         void verticalText(std::u16string_view value, VerticalForm form, int pixels, Rect cell, Color color) override {
+            if (!admitted()) return;
             auto begin=cursor();
             renderer.drawVertical(canvas, value, form, pixels, cell, color);
             observe(DrawObservation::Type::text, std::u16string(value), cell, color, begin);
@@ -68,6 +84,7 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
         }
         void drawingTextLine(std::u16string_view value, int pixels, FontStyle style, int x, int y,
                              Color color, unsigned char opacity, Rect bounds) override {
+            if (!admitted()) return;
             auto previous = canvas.clip;
             clip(bounds);
             auto layout = renderer.shape(value, pixels, style);
@@ -78,17 +95,30 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
             canvas.clip = previous;
         }
     };
-    // The frame lists what was placed. A source read may have removed some of it since: at the end of arranging, or in the
-    // semantic capture or a read of this paint. Such an entry is not drawn; the removal asks for the next frame.
+    const auto paint = [&](const Placement& item, const ComponentSnapshot& semantics) {
+        PaintAdapter adapter{state, item, semantics, appearance, s, windowFocused, canvas, text, observations};
+        const auto draw = [&] { detail::componentType(item.kind).paint(adapter); };
+        if constexpr (std::is_same_v<Target, RecordingCanvas>) {
+            const auto commands = canvas.list.commands.size(), events = canvas.list.observations.size();
+            const auto role = canvas.currentRole;
+            canvas.beginGroup(item.id, item.popup, item.tooltip);
+            draw();
+            if (admitted(item)) canvas.endGroup();
+            else {
+                canvas.list.commands.resize(commands);
+                canvas.list.observations.resize(events);
+                canvas.currentRole = role;
+            }
+        } else draw();
+    };
     for (const auto& item : frame.items) {
+        if (!admitted(item)) continue;
+        auto semantics = state.describe(item.id);
+        if (!admitted(item) || !semantics) continue;
         canvas.clip = intersect(item.clip, whole);
-        auto semantics = state.describe(item.id);  // reads sources, which may remove this component
-        if (state.retiredComponent(item.component)) continue;
-        PaintAdapter adapter{detail::access(ui), item, *semantics, appearance, s, windowFocused, canvas, text, observations};
-        if constexpr (std::is_same_v<Target, RecordingCanvas>) canvas.beginGroup(item.id,item.popup,item.tooltip);
-        detail::componentType(item.kind).paint(adapter);
-        if constexpr (std::is_same_v<Target, RecordingCanvas>) canvas.endGroup();
+        paint(item, *semantics);
     }
+    if (state.stopped()) return;
     auto drawScrollbar = [&](const ScrollRegion& region) {
         if (state.retiredComponent(region.component)) return;
         canvas.clip = intersect(region.clip, whole);
@@ -102,6 +132,8 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
     for (const auto& region : frame.regions)
         if (!onDialogPanel(region)) drawScrollbar(region);
     if (frame.modal) {
+        const int radius = static_cast<int>(AppearanceCalls(appearance, state).radius() * s);
+        if (state.stopped()) return;
         canvas.clip = whole;
         if constexpr (std::is_same_v<Target, RecordingCanvas>) {
             canvas.list.setClip(whole); canvas.list.fillRect(whole, {p.scrim.r, p.scrim.g, p.scrim.b, p.scrimAlpha});
@@ -109,14 +141,21 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
             for (int y = 0; y < canvas.height; ++y)
                 for (int x = 0; x < canvas.width; ++x) canvas.blend(x, y, p.scrim, p.scrimAlpha);
         }
-        canvas.rounded(frame.modalPanel, static_cast<int>(AppearanceCalls(appearance, state).radius() * s), p.surface);
+        canvas.rounded(frame.modalPanel, radius, p.surface);
         for (const auto& region : frame.regions)
             if (onDialogPanel(region)) drawScrollbar(region);
     }
     for (const auto& item : frame.overlays) {
-        if (state.retiredComponent(item.component)) continue;
+        if (!admitted(item)) continue;
         canvas.clip = intersect(item.clip, whole);
         if (item.menu) {
+            if (!state.menuOpen()) continue;
+            const int radius = static_cast<int>(AppearanceCalls(appearance, state).radius() * s);
+            if (!admitted(item)) continue;
+            const int border = std::max(1, static_cast<int>(std::lround(AppearanceCalls(appearance, state).componentPresentation(ui.presentation().density).thin * s)));
+            if (!admitted(item)) continue;
+            const int line = LayoutMeasure(measure, &state).lineHeight(item.textSize);
+            if (!admitted(item) || !state.menuOpen()) continue;
             // The open context menu: a bordered panel, one row per item, a scrollbar when it overflows.
             if constexpr (std::is_same_v<Target, RecordingCanvas>) canvas.beginGroup(item.id, true, false);
             auto cursor = [&]() -> std::size_t {
@@ -129,8 +168,6 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
                         canvas.clip, color, true, false, begin, canvas.list.commands.size()});
                 }
             };
-            const int radius = static_cast<int>(AppearanceCalls(appearance, state).radius() * s);
-            const int border = std::max(1, static_cast<int>(std::lround(AppearanceCalls(appearance, state).componentPresentation(ui.presentation().density).thin * s)));
             auto begin = cursor();
             canvas.rounded(item.bounds, radius, p.border);
             observeMenu(DrawObservation::Type::rounded, {}, item.bounds, p.border, begin);
@@ -139,7 +176,6 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
             canvas.rounded(panel, radius, p.surface);
             observeMenu(DrawObservation::Type::rounded, {}, panel, p.surface, begin);
             canvas.clip = intersect(canvas.clip, item.menuInner);
-            const int line = LayoutMeasure(measure).lineHeight(item.textSize);
             for (const auto& row : item.menuRows) {
                 if (row.bounds.y + row.bounds.h <= item.menuInner.y || row.bounds.y >= item.menuInner.y + item.menuInner.h) continue;
                 if (row.separator) {
@@ -174,6 +210,10 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
             continue;
         }
         if (item.tooltip) {
+            const int outerRadius = static_cast<int>(AppearanceCalls(appearance, state).radius() * s);
+            if (!admitted(item)) continue;
+            const int innerRadius = static_cast<int>(AppearanceCalls(appearance, state).radius() * s);
+            if (!admitted(item)) continue;
             if constexpr (std::is_same_v<Target, RecordingCanvas>) canvas.beginGroup(item.id,true,true);
             auto observeTooltip = [&]([[maybe_unused]] DrawObservation::Type type, [[maybe_unused]] std::u16string text, [[maybe_unused]] Rect bounds, [[maybe_unused]] Color color, [[maybe_unused]] std::size_t begin) {
                 if constexpr (std::is_same_v<Target, RecordingCanvas>) {
@@ -186,13 +226,13 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
                 else return 0;
             };
             auto begin = cursor();
-            canvas.rounded(item.bounds, static_cast<int>(AppearanceCalls(appearance, state).radius() * s), p.border);
+            canvas.rounded(item.bounds, outerRadius, p.border);
             observeTooltip(DrawObservation::Type::rounded, {}, item.bounds, p.border, begin);
             int inset = std::max(1, static_cast<int>(std::lround(1 * s)));
             Rect inner{item.bounds.x + inset, item.bounds.y + inset,
                        std::max(0, item.bounds.w - 2 * inset), std::max(0, item.bounds.h - 2 * inset)};
             begin = cursor();
-            canvas.rounded(inner, static_cast<int>(AppearanceCalls(appearance, state).radius() * s), p.surface);
+            canvas.rounded(inner, innerRadius, p.surface);
             observeTooltip(DrawObservation::Type::rounded, {}, inner, p.surface, begin);
             canvas.clip = intersect(canvas.clip, inner);
             for (const auto& line : item.lines) {
@@ -205,18 +245,15 @@ template<class Target> void paintDesktop(Target& canvas, const Frame& frame, flo
             continue;
         }
         auto semantics = state.describe(item.id);
-        if (state.retiredComponent(item.component) || !semantics || (!frame.modal && !semantics->expanded)) continue;
-        PaintAdapter adapter{detail::access(ui), item, *semantics, appearance, s, windowFocused, canvas, text, observations};
-        if constexpr (std::is_same_v<Target, RecordingCanvas>) canvas.beginGroup(item.id,item.popup,item.tooltip);
-        detail::componentType(item.kind).paint(adapter);
-        if constexpr (std::is_same_v<Target, RecordingCanvas>) canvas.endGroup();
-        if (item.dropdownPanel) for (const auto& region : frame.regions) {
-            if (region.state != &detail::access(ui).popupAt(item.id).scroll || !region.thumb.h) continue;
+        if (!admitted(item) || !semantics || (!frame.modal && !semantics->expanded)) continue;
+        if (item.dropdownPanel && !state.popupOpen(item.id)) continue;
+        paint(item, *semantics);
+        if (admitted(item) && item.dropdownPanel && state.popupOpen(item.id)) for (const auto& region : frame.regions) {
+            if (!region.thumb.h || !state.ownsPopupScroll(item, region)) continue;
             canvas.rounded(region.track, region.track.w / 2, p.panel);
             canvas.rounded(region.thumb, region.thumb.w / 2, p.outline);
         }
     }
-    canvas.clip = whole;
 }
 
 }

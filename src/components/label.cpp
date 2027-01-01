@@ -1,49 +1,37 @@
 // The label component type module (module.hpp says what a module holds).
 #include "module.hpp"
-#include "../field_connection.hpp"
 #include "../justify.hpp"
+#include "../read_connection.hpp"
 #include "../vertical.hpp"
 #include <cmath>
 #include <stdexcept>
 
 namespace isoduo {
 namespace detail {
-// A bound label's read, and the cancellation of its source subscription (empty for a read function alone). The label reads
-// owner data on demand, so it never holds a copy of the text. And the sideways reading position of vertical writing, which
-// layout regions point to.
+// A label reads the owner's text on demand and retains the sideways reading position for vertical layout.
 struct LabelState final : InstanceState {
-    InstalledRead<std::u16string> read;
-    StoredCallback<std::function<void()>> disconnect;
+    ReadConnection<std::u16string> connection;
     ScrollState scroll;
-    void unsubscribe() override { if (disconnect) disconnect.get()(); }
+    void unsubscribe() override { connection.unsubscribe(); }
 };
 template <> struct TypeModule<LabelHandle> {
     using State = LabelState;
     // The text the label shows instead of its own value; nullopt: the value.
     static std::optional<std::u16string> shownText(const ComponentRead& c) {
-        if (c.component().labelKind == LabelKind::error) return c.labelTargetError();
-        const auto* state = c.state<State>();
-        if (state && state->read) return c.readSource(state->read, "Label::displayText: read");
-        return std::nullopt;
+        if (auto error = c.labelTargetError()) return error;
+        ReadConnection<std::u16string>::Reader reader;
+        c.inspectInstance("Label::displayText", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            if (const auto* state = instance.state<State>()) reader = state->connection.hold();
+            return {};
+        });
+        return reader.read(c, "Label::displayText: read").value;
     }
     // ---- Operations. Each declaration borrows its arguments until it has run. All are owner configuration. The text flow
     // ones are shared with text fields (detail::textFlowOperation, components/module.hpp).
-    // With `subscribe`, the owner's notifications ask for a repaint until the Ui ends or the label is bound again;
-    // binding again cancels the previous subscription once the new one exists (replaceSource: a throwing subscribe keeps
-    // the old binding). A binding that took effect asks for a repaint, which shows the new text.
-    static Result bind(ComponentWrite& c, std::function<std::u16string()> read,
-                       decltype(Source<std::u16string>::subscribe) subscribe) {
-        auto* state = c.state<State>();
-        if (!state) throw std::logic_error("Component has no label state");
-        InstalledRead<std::u16string> installed(std::move(read));
-        if (subscribe) {
-            auto changed = c.sourceNotification();
-            if (auto r = c.replaceSource(state->read, state->disconnect.get(), std::move(installed),
-                                         [&](const auto&) { return subscribe(changed); }); !r) return r;
-        } else {
-            state->read = std::move(installed);
-            if (auto r = c.unsubscribe(std::exchange(state->disconnect.get(), {}), "bindText: unsubscribe"); !r) return r;
-        }
+    // A successful installation asks for a repaint, which reads the new text on demand.
+    static Result bind(ComponentWrite& c, Source<std::u16string> source) {
+        if (auto result = ReadConnection<std::u16string>::replaceDisplay(c, std::move(source),
+                "bindText: unsubscribe", &State::connection); !result) return result;
         c.invalidate();
         return {};
     }
@@ -54,7 +42,7 @@ template <> struct TypeModule<LabelHandle> {
                 if (!read) return usage(u"A label source requires a reader");
                 return {};
             },
-            [&read](ComponentWrite& c) { return bind(c, std::move(read), {}); }};
+            [&read](ComponentWrite& c) { return bind(c, {std::move(read), {}}); }};
     }
     static auto connectSource(Source<std::u16string>& source) {
         return Operation{"LabelHandle::connectSource",
@@ -64,15 +52,8 @@ template <> struct TypeModule<LabelHandle> {
                 return {};
             },
             [&source](ComponentWrite& c) {
-                return bind(c, std::move(source.read), std::move(source.subscribe));
+                return bind(c, std::move(source));
             }};
-    }
-    // A changed writing property asks the host for a new frame.
-    template <class Value> static void write(ComponentWrite& c, Value ComponentConfig::*property, Value value) {
-        auto& component = c.component();
-        if (component.*property == value) return;
-        component.*property = value;
-        c.invalidate();
     }
     static auto setWritingMode(WritingMode mode) {
         return Operation{"LabelHandle::setWritingMode",
@@ -82,7 +63,7 @@ template <> struct TypeModule<LabelHandle> {
                     return usage(u"Unknown writing mode");
                 return {};
             },
-            [mode](ComponentWrite& c) -> Result { write(c, &ComponentConfig::writingMode, mode); return {}; }};
+            [mode](ComponentWrite& c) -> Result { c.setWritingMode(mode); return {}; }};
     }
     static auto setVerticalDigits(int digits) {
         return Operation{"LabelHandle::setVerticalDigits",
@@ -92,13 +73,12 @@ template <> struct TypeModule<LabelHandle> {
                     return usage(u"verticalDigits must be between 0 and 3");
                 return {};
             },
-            [digits](ComponentWrite& c) -> Result { write(c, &ComponentConfig::verticalDigits, digits); return {}; }};
+            [digits](ComponentWrite& c) -> Result { c.setVerticalDigits(digits); return {}; }};
     }
     // A semantic verb, run from the declaration the typed handle uses; nullopt: not a label's verb.
     static std::optional<Result> perform(const PerformContext& context) {
         if (context.ref.item) return std::nullopt;
         auto c = context.write();
-        const Id id = context.ref.id;  // a callback may change the caller's reference
         if (context.verb == Verb::setWritingMode || context.verb == Verb::setVerticalDigits) {
             // These act for a user: not on a hidden label, nor behind a modal dialog.
             if (auto access = c.available(); !access) return access;
@@ -130,7 +110,8 @@ struct Flowed { std::vector<Line> lines; int height = 0; };
 Flowed flowedBlock(LayoutMeasure& measure, std::u16string_view text, int size, int width, const LayoutRecord& component, float scale, TextAlign align) {
     Flowed out;
     if (text.empty()) return out;
-    const int line = measure.lineHeight(size), row = textRow(line, component->lineSpacing), gap = paragraphGap(*component, scale);
+    const int line = measure.lineHeight(size), row = textRow(line, component.lineSpacing());
+    const int gap = std::max(0, static_cast<int>(std::lround(component.paragraphSpacing() * scale)));
     int y = 0;
     const auto pieces = wrapMarked(measure, text, size, width);
     for (std::size_t i = 0; i < pieces.size(); ++i) {
@@ -142,7 +123,7 @@ Flowed flowedBlock(LayoutMeasure& measure, std::u16string_view text, int size, i
             placed.bounds.w = w;
         } else if (align == TextAlign::distribute || (align == TextAlign::justify && pieces[i].soft)) {
             // Stretched to the full width, in pieces; a line with nowhere to stretch stays left-aligned.
-            if (auto stretched = justifyLine(measure, pieces[i].text, size, measure.measure(pieces[i].text, size), static_cast<float>(width), component->justifyMethod))
+            if (auto stretched = justifyLine(measure, pieces[i].text, size, measure.measure(pieces[i].text, size), static_cast<float>(width), component.justifyMethod()))
                 placed.segments = std::move(stretched->segments);
         }
         out.lines.push_back(std::move(placed));
@@ -155,13 +136,10 @@ Flowed flowedBlock(LayoutMeasure& measure, std::u16string_view text, int size, i
 // Columns of the given height from right to left; the box is as wide as its columns or the space offered,
 // and scrolls sideways (offset counted from the right edge) when the columns are wider.
 void arrangeVertical(ComponentLayout& c) {
-    auto write = c.write();
-    auto* instance = write.state<Module::State>();
-    if (!instance) throw std::logic_error("Component has no label state");
     auto& p = c.placement;
     p.vertical = true;
     const int em = std::max(1, p.textSize);
-    const auto params = verticalParams(*c.component, c.scale);
+    const auto params = verticalParams(c.component.configuration(), c.scale);
     const int pitch = std::max(1, static_cast<int>(std::lround(c.measure.lineHeight(em) * params.lineSpacing)));
     const int bar = scaled(c.scale, 10), gap = scaled(c.scale, 4);
     const auto read = c.read();
@@ -171,7 +149,7 @@ void arrangeVertical(ComponentLayout& c) {
         for (std::size_t i = 0; i < columns.size(); ++i) width += pitch + (columns[i].lastInParagraph && i + 1 < columns.size() ? params.paragraphSpacing : 0);
         return width;
     };
-    auto columns = flowVertical(c.measure, text, em, c.component->verticalDigits, c.verticalHeight);
+    auto columns = flowVertical(c.measure, text, em, c.component.verticalDigits(), c.verticalHeight);
     int content = contentWidth(columns);
     const bool sideways = content > c.width;
     // A label that scrolls can take focus and is framed by the ring at the edge of its box: the columns, the bar and
@@ -179,16 +157,27 @@ void arrangeVertical(ComponentLayout& c) {
     const int ring = sideways ? read.focusRingWidth(c.appearance, c.scale) : 0;
     const int barRoom = sideways ? bar + gap : 0;
     if (sideways && c.verticalHeight > 0) {  // the bar and the ring take some of the height: wrap again for the shorter columns
-        columns = flowVertical(c.measure, text, em, c.component->verticalDigits, std::max(em, c.verticalHeight - barRoom - 2 * ring));
+        columns = flowVertical(c.measure, text, em, c.component.verticalDigits(), std::max(em, c.verticalHeight - barRoom - 2 * ring));
         content = contentWidth(columns);
     }
     int tallest = 0;
     for (const auto& column : columns) tallest = std::max(tallest, column.bounds.h);
     const int area = c.verticalHeight > 0 ? std::max(0, c.verticalHeight - barRoom - 2 * ring) : tallest;
     const int width = std::min(content, c.width), view = std::max(0, width - 2 * ring), maximum = std::max(0, content - view);
-    auto& state = instance->scroll;
-    const int offset = std::clamp(state.offset, 0, maximum);
-    if (c.settle) { state.offset = offset; write.setVerticalScroll(state, maximum, pitch); }
+    int offset = 0;
+    if (!read.inspectInstance("arrangeVertical: offset", [&](const ComponentRead::Instance& instance, bool) -> Result {
+            offset = std::clamp(instance.require<Module::State>("Component has no label state").scroll.offset, 0, maximum);
+            return {};
+        })) return;
+    if (c.settle) {
+        auto write = c.write();
+        write.updateInstance("arrangeVertical: settle", [&](ComponentWrite::Instance& instance) -> Result {
+            auto& scroll = instance.require<Module::State>("Component has no label state").scroll;
+            scroll.offset = offset;
+            write.setVerticalScroll(scroll, maximum, pitch);
+            return {};
+        });
+    }
     int cursor = content;
     for (std::size_t i = 0; i < columns.size(); ++i) {
         auto& column = columns[i];
@@ -212,6 +201,7 @@ void arrangeVertical(ComponentLayout& c) {
 void paintVertical(ComponentPaint& c, Color color) {
     const auto& v = c.placement.columnLayout;
     const auto text = c.read().text();
+    if (!c.admitted()) return;
     const bool error = c.semantics.labelKind == LabelKind::error;
     if (error) c.role(PaintRole::errorText);
     for (const auto& column : v.columns) {
@@ -228,7 +218,7 @@ class Label final : public ComponentType {
 public:
     std::unique_ptr<InstanceState> createState(const Component&) const override { return std::make_unique<Module::State>(); }
     void describe(const ComponentRead& c, ComponentSnapshot& s) const override {
-        s.name = s.value; s.writingMode = c.component().writingMode; s.verticalDigits = c.component().verticalDigits;
+        s.name = s.value; s.writingMode = c.writingMode(); s.verticalDigits = c.verticalDigits();
     }
     bool supportsState(ComponentState state) const override { return supports(state, {ComponentState::normal}); }
     std::optional<std::u16string> displayText(const ComponentRead& c) const override { return Module::shownText(c); }
@@ -249,11 +239,12 @@ public:
     ComponentHandle handle(const HandleIssuer& c) const override { return c.handle<LabelHandle>(); }
     void arrange(ComponentLayout& c) const override {
         auto& p = c.placement;
-        if (c.component->writingMode == WritingMode::vertical) { arrangeVertical(c); return; }  // justify/distribute read as top there (verticalParams)
+        if (c.component.writingMode() == WritingMode::vertical) { arrangeVertical(c); return; }  // justify/distribute read as top there (verticalParams)
         if (c.settle) c.write().clearVerticalScroll();
         const auto read = c.read();
         const auto text = read.text();
-        auto flowed = flowedBlock(c.measure, text, p.textSize, c.width, c.component, c.scale, drawnTextAlign(*c.component, read.settings()));
+        auto flowed = flowedBlock(c.measure, text, p.textSize, c.width, c.component, c.scale,
+                                  drawnTextAlign(c.component.configuration(), read.settings()));
         p.lines = std::move(flowed.lines);
         p.bounds = {0, 0, c.width, flowed.height};
     }
@@ -297,7 +288,7 @@ Result LabelHandle::setWritingMode(WritingMode mode) const {
 Query<WritingMode> LabelHandle::writingMode() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<WritingMode> {
         if (auto result = c.configurationAccess(true); !result) return {result.status, result.message, std::nullopt};
-        return {Status::ok, {}, c.component().writingMode};
+        return {Status::ok, {}, c.writingMode()};
     });
 }
 Result LabelHandle::setVerticalDigits(int digits) const {
@@ -306,7 +297,7 @@ Result LabelHandle::setVerticalDigits(int digits) const {
 Query<int> LabelHandle::verticalDigits() const {
     return detail::inquire(*this, [&](const detail::ComponentRead& c) -> Query<int> {
         if (auto result = c.configurationAccess(true); !result) return {result.status, result.message, std::nullopt};
-        return {Status::ok, {}, c.component().verticalDigits};
+        return {Status::ok, {}, c.verticalDigits()};
     });
 }
 Result LabelHandle::setTextAlign(TextAlign align) const {

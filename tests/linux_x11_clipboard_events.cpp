@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // The X11 clipboard backend (linux_x11_clipboard.cpp) against a second client of the same X server. One connection
 // runs the production X11Clipboard and hands every event it receives to dispatch(); the other is the test's peer,
 // which owns or asks for CLIPBOARD with plain Xlib requests. It replaces the clipboard of its server, so it needs a
@@ -8,6 +9,7 @@
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <cstdlib>
+#include <string_view>
 #undef Status  // Xlib's name for int; isoduo::Status is meant below
 
 using namespace isoduo;
@@ -795,7 +797,101 @@ void staleAndRepeatedNotificationsAreIgnored() {
 }
 }
 
-int main() {
+// Legacy case: write succeeds only once the selection is owned
+TEST(LinuxX11ClipboardEvents, writeSucceedsOnlyOnceTheSelectionIsOwned) {
+    writeSucceedsOnlyOnceTheSelectionIsOwned();
+}
+
+// Legacy case: write fails when a newer owner wins
+TEST(LinuxX11ClipboardEvents, writeFailsWhenANewerOwnerWins) {
+    writeFailsWhenANewerOwnerWins();
+}
+
+// Legacy case: a replaced write is never reported
+TEST(LinuxX11ClipboardEvents, aReplacedWriteIsNeverReported) {
+    aReplacedWriteIsNeverReported();
+}
+
+// Legacy case: TARGETS and formats are supplied
+TEST(LinuxX11ClipboardEvents, targetsAndFormatsAreSupplied) {
+    targetsAndFormatsAreSupplied();
+}
+
+// Legacy case: large data is supplied in parts
+TEST(LinuxX11ClipboardEvents, largeDataIsSuppliedInParts) {
+    largeDataIsSuppliedInParts();
+}
+
+// Legacy case: new contents do not mix into a transfer
+TEST(LinuxX11ClipboardEvents, newContentsDoNotMixIntoATransfer) {
+    newContentsDoNotMixIntoATransfer();
+}
+
+// Legacy case: an abandoned transfer expires
+TEST(LinuxX11ClipboardEvents, anAbandonedTransferExpires) {
+    anAbandonedTransferExpires();
+}
+
+// Legacy case: losing the selection stops the old contents
+TEST(LinuxX11ClipboardEvents, losingTheSelectionStopsTheOldContents) {
+    losingTheSelectionStopsTheOldContents();
+}
+
+// Legacy case: a late SelectionClear keeps the new contents
+TEST(LinuxX11ClipboardEvents, aLateSelectionClearKeepsTheNewContents) {
+    aLateSelectionClearKeepsTheNewContents();
+}
+
+// Legacy case: plain and rich text are read
+TEST(LinuxX11ClipboardEvents, plainAndRichTextAreRead) {
+    plainAndRichTextAreRead();
+}
+
+// Legacy case: an absent text format is not a failure
+TEST(LinuxX11ClipboardEvents, anAbsentTextFormatIsNotAFailure) {
+    anAbsentTextFormatIsNotAFailure();
+}
+
+// Legacy case: a failed styled transfer keeps the plain text
+TEST(LinuxX11ClipboardEvents, aFailedStyledTransferKeepsThePlainText) {
+    aFailedStyledTransferKeepsThePlainText();
+}
+
+// Legacy case: a failed text transfer fails
+TEST(LinuxX11ClipboardEvents, aFailedTextTransferFails) {
+    aFailedTextTransferFails();
+}
+
+// Legacy case: text is delivered whole or the read fails
+TEST(LinuxX11ClipboardEvents, textIsDeliveredWholeOrTheReadFails) {
+    textIsDeliveredWholeOrTheReadFails();
+}
+
+// Legacy case: incremental data is received
+TEST(LinuxX11ClipboardEvents, incrementalDataIsReceived) {
+    incrementalDataIsReceived();
+}
+
+// Legacy case: an incomplete text transfer fails
+TEST(LinuxX11ClipboardEvents, anIncompleteTextTransferFails) {
+    anIncompleteTextTransferFails();
+}
+
+// Legacy case: an owner change between text and styled data fails
+TEST(LinuxX11ClipboardEvents, anOwnerChangeBetweenTextAndStyledDataFails) {
+    anOwnerChangeBetweenTextAndStyledDataFails();
+}
+
+// Legacy case: stale and repeated notifications are ignored
+TEST(LinuxX11ClipboardEvents, staleAndRepeatedNotificationsAreIgnored) {
+    staleAndRepeatedNotificationsAreIgnored();
+}
+
+int main(int argc, char** argv) {
+    if (test::listsCasesOnly(argc, argv)) {
+        testing::InitGoogleTest(&argc, argv);
+        return RUN_ALL_TESTS();
+    }
     if (!std::getenv("ISODUO_ISOLATED_X11")) {
         std::cout << "Run through CTest (tests/xvfb_session.cmake): this test replaces the X server's clipboard\n";
         return 1;
@@ -808,25 +904,6 @@ int main() {
         }
     }
     test::requireMovableClock();
-    const test::Case cases[] = {
-        {"write succeeds only once the selection is owned", writeSucceedsOnlyOnceTheSelectionIsOwned},
-        {"write fails when a newer owner wins", writeFailsWhenANewerOwnerWins},
-        {"a replaced write is never reported", aReplacedWriteIsNeverReported},
-        {"TARGETS and formats are supplied", targetsAndFormatsAreSupplied},
-        {"large data is supplied in parts", largeDataIsSuppliedInParts},
-        {"new contents do not mix into a transfer", newContentsDoNotMixIntoATransfer},
-        {"an abandoned transfer expires", anAbandonedTransferExpires},
-        {"losing the selection stops the old contents", losingTheSelectionStopsTheOldContents},
-        {"a late SelectionClear keeps the new contents", aLateSelectionClearKeepsTheNewContents},
-        {"plain and rich text are read", plainAndRichTextAreRead},
-        {"an absent text format is not a failure", anAbsentTextFormatIsNotAFailure},
-        {"a failed styled transfer keeps the plain text", aFailedStyledTransferKeepsThePlainText},
-        {"a failed text transfer fails", aFailedTextTransferFails},
-        {"text is delivered whole or the read fails", textIsDeliveredWholeOrTheReadFails},
-        {"incremental data is received", incrementalDataIsReceived},
-        {"an incomplete text transfer fails", anIncompleteTextTransferFails},
-        {"an owner change between text and styled data fails", anOwnerChangeBetweenTextAndStyledDataFails},
-        {"stale and repeated notifications are ignored", staleAndRepeatedNotificationsAreIgnored},
-    };
-    return test::run("linux_x11_clipboard_events", cases);
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
 }

@@ -10,7 +10,14 @@
 Archives retain upstream copyright and license documents; CMake verifies archives before extraction.
 Extraction skips only the non-build CLAUDE.md symlink. Sources are expanded under ignored build/sources.
 FreeType optional Zlib/BZip2/PNG/Brotli/HarfBuzz auto-hinting dependencies disabled. HarfBuzz links FreeType; experimental raster/vector/GPU, subset, CLI tools disabled.
-Khronos headers come from the preceding minimal-build prototype. No fonts are included; use locally installed Windows fonts only. This does not select the product's default font policy.
+Khronos headers come from the preceding minimal-build prototype. Native font
+discovery uses locally installed fonts. The [reference scene](../tests/package/headless_consumer/reference/README.md)
+pins a separate font fixture for CPU comparison tests.
+
+- LodePNG, commit `fd467c099360e7f35e9be8a5d5041d91f7d2f905`:
+  https://codeload.github.com/lvandeve/lodepng/tar.gz/fd467c099360e7f35e9be8a5d5041d91f7d2f905
+  SHA256 `f4bd50b5d4e33cbe5dc4af1f8fa8c238f5bbdab2f1d591e10817879ccdf70a67`.
+  Only the opt-in Testing archive compiles LodePNG. That package installs its license.
 
 # Pinned Khronos headers
 
@@ -52,6 +59,22 @@ The private Vulkan-Headers subset is pinned to `vulkan-sdk-1.4.363.0`, commit
 `6802bb4733b63ed5efd3adb308a6c885ef180ea1`. The file inventory and checksums are in
 `cmake/ThirdPartyManifest.cmake`.
 Source: https://github.com/KhronosGroup/Vulkan-Headers/tree/6802bb4733b63ed5efd3adb308a6c885ef180ea1
+
+# Test-only sources
+
+- GoogleTest and GoogleMock v1.17.0, commit `52eb8108c5bdec04579160ae17225d66034bd723`
+  from https://codeload.github.com/google/googletest/tar.gz/52eb8108c5bdec04579160ae17225d66034bd723
+  SHA256 `745c55415660044610f7fcd3af7a6420d5de16a7dbb9ebfe2e131275676232be`.
+  [googletest.tar.gz](googletest.tar.gz) retains the upstream BSD 3-Clause
+  [LICENSE](https://github.com/google/googletest/blob/52eb8108c5bdec04579160ae17225d66034bd723/LICENSE).
+  Only test builds use this archive. No test framework ships in the installed package.
+
+- Google Benchmark 1.9.4 at commit `eddb0241389718a23a42db6af5f0164b6e0139af`
+  from https://codeload.github.com/google/benchmark/tar.gz/eddb0241389718a23a42db6af5f0164b6e0139af
+  has SHA256 `5580831930bafe41ecb74f2af47d9adcec25d5bb02c30228d37b7032e0aa6122`.
+  [benchmark.tar.gz](benchmark.tar.gz) retains the upstream Apache 2.0
+  [LICENSE](https://github.com/google/benchmark/blob/eddb0241389718a23a42db6af5f0164b6e0139af/LICENSE).
+  The archive is used only by the optional benchmark executables.
 
 # CI-only tools
 

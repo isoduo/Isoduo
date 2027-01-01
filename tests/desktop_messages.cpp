@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // What the Win32 host makes of native messages (#323). The messages are sent to a window that is never shown or brought
 // to the foreground, and the input method is a stand-in behind DesktopHost::compositionSource, so none has to be
 // installed or running. The assertions read what the framework received: the field's edit session, the open menu, the
@@ -9,8 +10,10 @@
 #include <imm.h>
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <memory>
+#include <utility>
 
 using namespace isoduo;
 using test::check;
@@ -53,9 +56,9 @@ struct World {
         host->paint();
     }
     LRESULT send(UINT message, WPARAM w = 0, LPARAM l = 0) { return SendMessageW(host->window(), message, w, l); }
-    const EditSession& session() {
-        const auto* value = detail::access(ui).edit("name");
-        check(value != nullptr, "The field has an edit session");
+    EditSession session() {
+        const auto value = detail::access(ui).editSnapshot("name");
+        check(value.has_value(), "The field has an edit session");
         return *value;
     }
     // The field takes the focus and the host follows it with the input method, as it does before a user types.
@@ -202,6 +205,111 @@ void pressEndedByThenReleased(UINT message, WPARAM w) {
 void lostCaptureCancelsThePress() { pressEndedByThenReleased(WM_CAPTURECHANGED, 0); }
 void deactivationCancelsThePress() { pressEndedByThenReleased(WM_ACTIVATE, WA_INACTIVE); }
 
+// Runs a step once, just after the host's window has handled the next focus it gains. The focus starts on a child
+// window, so moving it leaves the host's window active.
+class FocusGain {
+public:
+    FocusGain(HWND window, std::function<void()> step) : window_(window), step_(std::move(step)) {
+        other_ = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 0, 0, 10, 10, window_, nullptr, nullptr, nullptr);
+        check(other_ != nullptr, "Create the child window");
+        SetFocus(window_);  // whatever the system does when the thread first gains the focus is over before the press
+        leave();
+        check(GetFocus() == other_, "The child window has the focus");
+        current_ = this;
+        previous_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(window_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&handle)));
+        check(previous_ != nullptr, "Watch the host's window");
+    }
+    ~FocusGain() {
+        SetWindowLongPtrW(window_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(previous_));
+        current_ = nullptr;
+        DestroyWindow(other_);
+    }
+    FocusGain(const FocusGain&) = delete;
+    FocusGain& operator=(const FocusGain&) = delete;
+    void leave() { SetFocus(other_); }
+    void leaveAndReturn() { leave(); SetFocus(window_); }
+    bool ran() const { return !step_; }
+
+private:
+    static LRESULT CALLBACK handle(HWND window, UINT message, WPARAM w, LPARAM l) {
+        const auto result = CallWindowProcW(current_->previous_, window, message, w, l);
+        if (message == WM_SETFOCUS)
+            if (auto step = std::exchange(current_->step_, {})) step();
+        return result;
+    }
+    static inline FocusGain* current_ = nullptr;
+    HWND window_ = nullptr, other_ = nullptr;
+    WNDPROC previous_ = nullptr;
+    std::function<void()> step_;
+};
+
+// Windows can take the focus back and return it while the pressed window gains it. The click is still the user's.
+void focusReturnedWhileGainedKeepsThePress() {
+    World world;
+    const auto save = world.centerOf("save"), name = world.centerOf("name");
+    {
+        FocusGain* active = nullptr;
+        FocusGain gain(world.host->window(), [&] { active->leaveAndReturn(); });
+        active = &gain;
+        world.send(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(save.x, save.y));
+        world.send(WM_LBUTTONUP, 0, MAKELPARAM(save.x, save.y));
+        check(gain.ran() && world.activations == 1, "The left click activates the button");
+    }
+    FocusGain* active = nullptr;
+    FocusGain gain(world.host->window(), [&] { active->leaveAndReturn(); });
+    active = &gain;
+    world.send(WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(name.x, name.y));
+    world.send(WM_RBUTTONUP, 0, MAKELPARAM(name.x, name.y));
+    check(gain.ran() && detail::access(world.ui).menuOpen(), "The right click opens the field's menu");
+}
+
+// What else can happen while the press takes the focus ends that press.
+void pressIsDroppedWhenItsFocusIsNotKept() {
+    const auto activations = [](const std::function<void(World&, FocusGain&, LPARAM)>& step) {
+        World world;
+        const auto center = world.centerOf("save");
+        const auto point = MAKELPARAM(center.x, center.y);
+        FocusGain* active = nullptr;
+        FocusGain gain(world.host->window(), [&] { step(world, *active, point); });
+        active = &gain;
+        world.send(WM_LBUTTONDOWN, MK_LBUTTON, point);
+        world.send(WM_LBUTTONUP, 0, point);
+        check(gain.ran(), "The step runs while the press takes the focus");
+        return world.activations;
+    };
+    check(activations([](World&, FocusGain& focus, LPARAM) { focus.leave(); }) == 0, "The focus stays elsewhere");
+    check(activations([](World& world, FocusGain& focus, LPARAM) {
+              focus.leaveAndReturn();
+              world.send(WM_CANCELMODE);
+          }) == 0, "The mode is canceled, as for a modal window");
+    check(activations([](World& world, FocusGain& focus, LPARAM) {
+              focus.leaveAndReturn();
+              world.send(WM_ACTIVATE, WA_INACTIVE);
+          }) == 0, "The window is deactivated");
+    check(activations([](World& world, FocusGain& focus, LPARAM) {
+              focus.leaveAndReturn();
+              world.send(WM_CAPTURECHANGED);
+          }) == 0, "The capture is lost");
+    check(activations([](World& world, FocusGain& focus, LPARAM) {
+              focus.leaveAndReturn();
+              world.host->close();
+          }) == 0, "The host is closed");
+    check(activations([](World& world, FocusGain& focus, LPARAM point) {
+              focus.leaveAndReturn();
+              world.send(WM_LBUTTONDOWN, MK_LBUTTON, point);
+              world.send(WM_LBUTTONUP, 0, point);
+          }) == 1, "Only the newer click acts");
+
+    World world;
+    const auto name = world.centerOf("name");
+    FocusGain* active = nullptr;
+    FocusGain gain(world.host->window(), [&] { active->leaveAndReturn(); world.send(WM_CANCELMODE); });
+    active = &gain;
+    world.send(WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(name.x, name.y));
+    world.send(WM_RBUTTONUP, 0, MAKELPARAM(name.x, name.y));
+    check(gain.ran() && !detail::access(world.ui).menuOpen(), "The dropped right press opens no menu");
+}
+
 // The Menu key and Shift+F10 reach a window as WM_CONTEXTMENU with no position.
 void contextMenuFromTheKeyboardOpensTheFocusedFieldsMenu() {
     World world;
@@ -221,22 +329,75 @@ void contextMenuAtAPointFocusesAndOpens() {
 }
 }
 
-int main() {
-    std::cout << std::unitbuf;  // a crash in a case must not lose the report of the ones before it
-    const test::Case cases[] = {
-        {"composition_starts_and_updates", compositionStartsAndUpdates},
-        {"composition_commits", compositionCommits},
-        {"one_message_commits_and_keeps_composing", oneMessageCommitsAndKeepsComposing},
-        {"emptied_composition_cancels", emptiedCompositionCancels},
-        {"end_without_result_cancels", endWithoutResultCancels},
-        {"dropped_composition_is_canceled_in_the_input_method", droppedCompositionIsCanceledInTheInputMethod},
-        {"surrogate_pair_is_typed_as_one_character", surrogatePairIsTypedAsOneCharacter},
-        {"window_keeps_its_minimum_size", windowKeepsItsMinimumSize},
-        {"dpi_change_takes_the_suggested_rectangle", dpiChangeTakesTheSuggestedRectangle},
-        {"lost_capture_cancels_the_press", lostCaptureCancelsThePress},
-        {"deactivation_cancels_the_press", deactivationCancelsThePress},
-        {"context_menu_from_the_keyboard_opens_the_focused_fields_menu", contextMenuFromTheKeyboardOpensTheFocusedFieldsMenu},
-        {"context_menu_at_a_point_focuses_and_opens", contextMenuAtAPointFocusesAndOpens},
-    };
-    return test::run("desktop_messages", cases);
+// Legacy case: composition_starts_and_updates
+TEST(DesktopMessages, compositionStartsAndUpdates) {
+    compositionStartsAndUpdates();
+}
+
+// Legacy case: composition_commits
+TEST(DesktopMessages, compositionCommits) {
+    compositionCommits();
+}
+
+// Legacy case: one_message_commits_and_keeps_composing
+TEST(DesktopMessages, oneMessageCommitsAndKeepsComposing) {
+    oneMessageCommitsAndKeepsComposing();
+}
+
+// Legacy case: emptied_composition_cancels
+TEST(DesktopMessages, emptiedCompositionCancels) {
+    emptiedCompositionCancels();
+}
+
+// Legacy case: end_without_result_cancels
+TEST(DesktopMessages, endWithoutResultCancels) {
+    endWithoutResultCancels();
+}
+
+// Legacy case: dropped_composition_is_canceled_in_the_input_method
+TEST(DesktopMessages, droppedCompositionIsCanceledInTheInputMethod) {
+    droppedCompositionIsCanceledInTheInputMethod();
+}
+
+// Legacy case: surrogate_pair_is_typed_as_one_character
+TEST(DesktopMessages, surrogatePairIsTypedAsOneCharacter) {
+    surrogatePairIsTypedAsOneCharacter();
+}
+
+// Legacy case: window_keeps_its_minimum_size
+TEST(DesktopMessages, windowKeepsItsMinimumSize) {
+    windowKeepsItsMinimumSize();
+}
+
+// Legacy case: dpi_change_takes_the_suggested_rectangle
+TEST(DesktopMessages, dpiChangeTakesTheSuggestedRectangle) {
+    dpiChangeTakesTheSuggestedRectangle();
+}
+
+// Legacy case: lost_capture_cancels_the_press
+TEST(DesktopMessages, lostCaptureCancelsThePress) {
+    lostCaptureCancelsThePress();
+}
+
+// Legacy case: deactivation_cancels_the_press
+TEST(DesktopMessages, deactivationCancelsThePress) {
+    deactivationCancelsThePress();
+}
+
+TEST(DesktopMessages, focusReturnedWhileGainedKeepsThePress) {
+    focusReturnedWhileGainedKeepsThePress();
+}
+
+TEST(DesktopMessages, pressIsDroppedWhenItsFocusIsNotKept) {
+    pressIsDroppedWhenItsFocusIsNotKept();
+}
+
+// Legacy case: context_menu_from_the_keyboard_opens_the_focused_fields_menu
+TEST(DesktopMessages, contextMenuFromTheKeyboardOpensTheFocusedFieldsMenu) {
+    contextMenuFromTheKeyboardOpensTheFocusedFieldsMenu();
+}
+
+// Legacy case: context_menu_at_a_point_focuses_and_opens
+TEST(DesktopMessages, contextMenuAtAPointFocusesAndOpens) {
+    contextMenuAtAPointFocusesAndOpens();
 }

@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 // The keysym translation the X11 and Wayland windows share (#323): which key a symbol is, and which presses reach the
 // framework at all. Needs no display.
 #include "check.hpp"
@@ -50,11 +51,17 @@ void modifierAndAltPressesAreFiltered() {
 }
 }
 
-int main() {
-    const test::Case cases[] = {
-        {"symbols_map_to_keys", symbolsMapToKeys},
-        {"letters_and_modifiers_are_carried", lettersAndModifiersAreCarried},
-        {"modifier_and_alt_presses_are_filtered", modifierAndAltPressesAreFiltered},
-    };
-    return test::run("linux_keys", cases);
+// Legacy case: symbols_map_to_keys
+TEST(LinuxKeys, symbolsMapToKeys) {
+    symbolsMapToKeys();
+}
+
+// Legacy case: letters_and_modifiers_are_carried
+TEST(LinuxKeys, lettersAndModifiersAreCarried) {
+    lettersAndModifiersAreCarried();
+}
+
+// Legacy case: modifier_and_alt_presses_are_filtered
+TEST(LinuxKeys, modifierAndAltPressesAreFiltered) {
+    modifierAndAltPressesAreFiltered();
 }

@@ -27,10 +27,15 @@ read_inventory("${BUILD_DIR}" remaining -LE "^primary_core$")
 read_names("${original}" original_names)
 read_names("${primary}" primary_names)
 read_names("${remaining}" remaining_names)
+foreach(required IN ITEMS components.labelsAssociateByTargetId Button.buttonActivatesOncePerPress)
+  if(NOT required IN_LIST primary_names)
+    message(FATAL_ERROR "Missing primary core case: ${required}")
+  endif()
+endforeach()
 
 # The primary group contains executable behavior tests. When analysis tools are
-# unavailable, these three analysis checks are represented by skip executables.
-set(analysis_checks identifier_naming empty_catch exception_escape)
+# unavailable, these analysis checks are represented by skip executables.
+set(analysis_checks identifier_naming empty_catch exception_escape cpp_diagnostics)
 set(executable_tests)
 string(JSON count LENGTH "${original}" tests)
 math(EXPR last "${count} - 1")
@@ -75,6 +80,15 @@ set(partition ${primary_names} ${analysis_names} ${package_names} ${other_names}
 list(SORT partition)
 if(NOT partition STREQUAL original_names)
   message(FATAL_ERROR "Grouped CI runs must cover the preset exactly once")
+endif()
+
+# GCC and Windows report the executable tests and project checks together.
+read_inventory("${BUILD_DIR}" mixed -LE "^(static-analysis|package-consumer)$")
+read_names("${mixed}" mixed_names)
+set(expected_mixed ${primary_names} ${other_names})
+list(SORT expected_mixed)
+if(NOT mixed_names STREQUAL expected_mixed OR NOT "ctest_report" IN_LIST mixed_names)
+  message(FATAL_ERROR "Mixed core run must include executable tests and core project checks")
 endif()
 
 set(fixture_dir "${BUILD_DIR}/primary-core-inventory")

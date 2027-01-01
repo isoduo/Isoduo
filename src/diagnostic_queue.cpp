@@ -1,6 +1,8 @@
 ﻿#include "diagnostic_queue.hpp"
 #include "utf.hpp"
-#include "core_internal.hpp"
+#include "application_callback.hpp"
+#include "core_types.hpp"
+#include <array>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -52,7 +54,7 @@ void DiagnosticQueue::deliver(const RenderDiagnostic& event) {
     };
     dispatching_ = true;
     const ResetDispatch reset{dispatching_};
-    if (!UiState::callApplication(Contain{}, std::array<bool*, 0>{}, [&] { callback_(event); })) {
+    if (!executeApplication(std::array<bool*, 0>{}, [&] { callback_(event); })) {
         callback_ = {};
         constexpr auto message = L"Isoduo: onDiagnostic threw and was disabled\n";
         if (output_) output_(message);

@@ -30,10 +30,28 @@
       }
     },
     {
+      "name": "linux-clang-sanitizers",
+      "inherits": "linux-clang-debug",
+      "cacheVariables": {
+        "ISODUO_LINUX_SANITIZERS": "ON",
+        "CMAKE_C_FLAGS_DEBUG": "-O1",
+        "CMAKE_CXX_FLAGS_DEBUG": "-O1"
+      }
+    },
+    {
       "name": "linux-clang-debug-core",
       "inherits": "linux-clang-debug",
       "cacheVariables": {
         "ISODUO_BUILD_DESKTOP": "OFF"
+      }
+    },
+    {
+      "name": "linux-clang-tsan",
+      "inherits": "linux-clang-debug-core",
+      "cacheVariables": {
+        "ISODUO_THREAD_SANITIZER": "ON",
+        "ISODUO_BUILD_DESKTOP": "ON",
+        "ISODUO_INSTALL": "OFF"
       }
     },
     {

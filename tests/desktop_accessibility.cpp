@@ -1,3 +1,4 @@
+#include <gtest/gtest.h>
 #include "desktop_host.hpp"
 #include "edit_form.hpp"
 #include "isoduo/semantics.hpp"
@@ -59,4 +60,12 @@ void disabledPointerInput() {
     test::check(after.size() == before.size() + 1 && after.find(u'Z') != std::u16string::npos,
                 "pointer focuses field and typing changes its value with platform accessibility disabled");
 }
-int main() { const test::Case cases[] = {{"platform accessibility configuration", configuration}, {"disabled pointer input", disabledPointerInput}}; return test::run("Desktop accessibility", cases); }
+// Legacy case: platform accessibility configuration
+TEST(DesktopAccessibility, configuration) {
+    configuration();
+}
+
+// Legacy case: disabled pointer input
+TEST(DesktopAccessibility, disabledPointerInput) {
+    disabledPointerInput();
+}

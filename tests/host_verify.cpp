@@ -2,6 +2,7 @@
 #include "drawing_frame_checks.hpp"
 #include "real_input_profiles.hpp"
 #include "presentation_matrix.hpp"
+#include "pr03/primary.hpp"
 #include "render_role_checks.hpp"
 #include "settings_demo.hpp"
 #include "core_internal.hpp"
@@ -114,12 +115,18 @@ LRESULT CALLBACK x04WindowProc(HWND window, UINT message, WPARAM w, LPARAM l) {
 }
 // One fresh form plus host per scenario, so cases never depend on each other's state.
 struct Fixture {
+    enum class Coverage { native, unobscured };
+
     editForm::Form form;
     DesktopHost host;
     const editForm::Ids& ids;
     WNDPROC x04OriginalProc = nullptr;
-    explicit Fixture(const Appearance& appearance, bool pages = false, bool alternate = false)
+    explicit Fixture(const Appearance& appearance, bool pages = false, bool alternate = false,
+                     Coverage coverage = Coverage::native)
         : form(alternate ? alternateIds() : editForm::defaultIds(), pages), host(form.ui, appearance, [this] { return form.page(); }, form.scroll, options(), true, true), ids(form.ids()) {
+        if (coverage == Coverage::unobscured) {
+            host.coveredSource([] { return false; });
+        }
         ShowWindow(host.window(), SW_SHOWNOACTIVATE);
         host.forceScale(1.f);
         host.clientSize(900, 700);
@@ -220,8 +227,21 @@ void atlasNative(const Appearance& appearance, Report& report) {
         "font-size invalidation produces the 24 DIP reference");
 }
 
+bool focusFixtureWindow(HWND window) {
+    DWORD process = 0;
+    if (GetWindowThreadProcessId(window, &process) != GetCurrentThreadId() ||
+        process != GetCurrentProcessId()) return false;
+    // Let focus notifications finish before dispatching the synthetic pointer press.
+    if (GetFocus() != window) SetFocus(window);
+    return GetFocus() == window;
+}
+
 void presentationBeforeInput(const Appearance& appearance, Report& report) {
     Fixture f(appearance, true);
+    if (!focusFixtureWindow(f.host.window())) {
+        report.check("PS09", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     auto& h = f.form.handles;
     h.name.focus(); h.name.select(1, 1); f.settle();
     auto settings = f.form.ui.presentation(); settings.textSize = 28;
@@ -236,7 +256,7 @@ void presentationBeforeInput(const Appearance& appearance, Report& report) {
     int y = field ? field->bounds.y + field->textField.editor.y + field->textField.editor.h / 2 : 0;
     SendMessageW(f.host.window(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, y));
     SendMessageW(f.host.window(), WM_LBUTTONUP, 0, MAKELPARAM(x, y));
-    auto* session = detail::access(f.form.ui).edit(f.ids.name);
+    auto session = detail::access(f.form.ui).editSnapshot(f.ids.name);
     report.check("PS09", bool(result) && geometry && session && session->selection.caret == 2,
                  "IME query and pointer use updated layout before paint");
 }
@@ -400,13 +420,23 @@ int drawingAreaPixels() {
     return 0;
 }
 
+bool paintedThumbAt(const DesktopHost& host, const SliderHandle& slider, std::string_view id, double ratio) {
+    const auto* placed = host.frame().find(slider);
+    if (!placed) return false;
+    const auto track = placed->sliderTrack;
+    const int x = track.x + static_cast<int>(std::lround(track.w * ratio));
+    const auto& marks = host.paintObservations();
+    return std::any_of(marks.begin(), marks.end(), [&](const auto& mark) {
+        return mark.owner == id && focusMarks::isThumb(mark.bounds) && mark.bounds.x + mark.bounds.w / 2 == x;
+    });
+}
+
 void terminalSliderFrame() {
     using namespace std::chrono_literals;
     Fixture f(webAppearance());
     auto& ui = f.form.ui;
-    auto& state = detail::access(ui);
     auto now = std::chrono::steady_clock::now();
-    state.animationTime([&] { return now; });
+    f.host.clockSource([&] { return now; });
     f.host.hiddenSource([] { return false; });
     f.host.systemAnimationSource([] { return true; });
     f.form.handles.volume.focus();
@@ -420,16 +450,300 @@ void terminalSliderFrame() {
     now += 200ms;
     f.host.deliverTimerForTest();
     UpdateWindow(f.host.window());
-    const auto track = f.host.frame().find(f.form.handles.volume)->sliderTrack;
-    const int endpoint = track.x + static_cast<int>(std::lround(track.w * 0.45));
-    const auto& marks = f.host.paintObservations();
-    if (!std::any_of(marks.begin(), marks.end(), [&](const auto& mark) {
-        return mark.owner == f.ids.volume && focusMarks::isThumb(mark.bounds) &&
-               mark.bounds.x + mark.bounds.w / 2 == endpoint;
-    })) throw std::runtime_error("Terminal paint must place the thumb at the 45 tick");
+    if (!paintedThumbAt(f.host, f.form.handles.volume, f.ids.volume, 0.45))
+        throw std::runtime_error("Terminal paint must place the thumb at the 45 tick");
     if (f.host.frames() != before + 1 || test::requireValue(ui.animating()) || f.host.scheduledTimerDelay())
         throw std::runtime_error("Delayed timer must present the terminal slider frame once");
 }
+
+// Deliver only the requested timer or paint. Pumping the queue here could do both at once.
+struct SplitFrame {
+    std::unique_ptr<Ui> ui = test::createUi();
+    DrawingAreaHandle area = test::requireValue(ui->addDrawingArea({.id = "area", .label = u"Area"}));
+    SliderHandle slider = test::requireValue(ui->addSlider({.id = "volume", .label = u"Volume"}, {0, 100, 5}));
+    int volume = 45;
+    Color ink{20, 40, 60};
+    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    std::vector<std::chrono::steady_clock::time_point> calls;
+    ScrollState scroll;
+    DesktopHost host{*ui, webAppearance(), [this] {
+        return layout::column({layout::drawingArea(area, 20), layout::component(slider)}, 0, 0);
+    }, scroll, Fixture::options(), false, true};
+
+    SplitFrame() {
+        host.clockSource([this] { return now; });
+        host.hiddenSource([] { return false; });
+        host.systemAnimationSource([] { return true; });
+        host.forceScale(1.f);
+        host.clientSize(480, 240);
+        test::check(bool(slider.connectSource({[this] { return volume; }, test::ignoreNotifications})) &&
+                    bool(slider.connectImmediate([this](const Change<SliderHandle>& change) {
+                        volume = change.value;
+                        return Result{};
+                    })) && bool(slider.focus()), "Connect and focus the slider");
+        test::check(bool(area.onDraw([this](const DrawingEnvironment& env) {
+            return env.fillRect({0, 0, 10, 10}, ink);
+        })), "Draw the current color");
+        ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+        UpdateWindow(host.window());
+        test::check(host.frames() && !GetUpdateRect(host.window(), nullptr, FALSE), "Start with a painted window");
+        host.observePaint(true);
+        now += std::chrono::milliseconds(16);  // distinguish the timer sample from the initial paint
+    }
+};
+
+void delayedPaint() {
+    using namespace std::chrono_literals;
+    SplitFrame frame;
+    auto& host = frame.host;
+    test::check(bool(frame.area.onFrame([&](const FrameInfo& info) {
+        frame.calls.push_back(info.time);
+        auto redraw = frame.area.requestRedraw();
+        if (!redraw) return redraw;
+        return detail::access(*frame.ui).keyDown({.key = Key::right});
+    })) && bool(frame.area.requestFrame()), "Request a redraw and start a slider transition from the timer");
+    const auto before = host.frames();
+    const auto sample = frame.now;
+    host.deliverTimerForTest();
+    test::check(frame.calls.size() == 1 && frame.calls.front() == sample && frame.volume == 50 &&
+                host.frames() == before && test::requireValue(frame.area.content()).pending,
+                "The timer advances the model and leaves the redraw for paint");
+
+    frame.now += 200ms;
+    frame.ink = {90, 30, 10};
+    host.forceScale(1.5f);
+    host.clientSize(400, 200);
+    UpdateWindow(host.window());
+    test::check(host.frames() == before + 1 && frame.calls.size() == 1 &&
+                paintedThumbAt(host, frame.slider, "volume", 0.45),
+                "Delayed paint uses the timer sample at the start of the transition");
+    const auto* placed = host.frame().find(frame.area);
+    const auto content = test::requireValue(frame.area.content());
+    test::check(placed && placed->bounds == Rect{0, 0, 600, 30} && content.size == DipSize{400, 20} &&
+                content.commands.size() == 1 && content.commands.front().color == frame.ink,
+                "The same paint uses the new content, client size and scale");
+
+    host.deliverTimerForTest();
+    UpdateWindow(host.window());
+    test::check(host.frames() == before + 2 && frame.calls.size() == 1 &&
+                paintedThumbAt(host, frame.slider, "volume", 0.50) && !host.scheduledTimerDelay(),
+                "The next frame lands the thumb once and leaves the host idle");
+}
+
+void nestedPaint() {
+    SplitFrame frame;
+    auto& host = frame.host;
+    auto window = host.window();
+    const auto before = host.frames();
+    const auto paints = host.paintMessages();
+    bool deferredNestedPaint = false;
+    test::check(bool(frame.area.onFrame([&](const FrameInfo& info) {
+        frame.calls.push_back(info.time);
+        auto redraw = frame.area.requestRedraw();
+        if (!redraw) return redraw;
+        UpdateWindow(window);
+        deferredNestedPaint = host.paintMessages() == paints + 1 && host.frames() == before;
+        return Result{};
+    })) && bool(frame.area.requestFrame()), "Request a callback that delivers nested paint");
+    frame.ink = {80, 10, 30};
+    host.deliverTimerForTest();
+    test::check(deferredNestedPaint, "Nested WM_PAINT is delivered without presenting during the callback");
+    UpdateWindow(window);
+    const auto content = test::requireValue(frame.area.content());
+    test::check(frame.calls.size() == 1 && host.frames() == before + 1 &&
+                content.commands.size() == 1 && content.commands.front().color == frame.ink,
+                "The outer frame presents the redraw once");
+    test::check(!GetUpdateRect(window, nullptr, FALSE) && !host.scheduledTimerDelay(),
+                "The handoff leaves no duplicate paint or timer");
+}
+
+void paintFirst() {
+    SplitFrame frame;
+    auto& host = frame.host;
+    const auto before = host.frames();
+    test::check(bool(frame.area.onFrame([&](const FrameInfo& info) {
+        frame.calls.push_back(info.time);
+        return frame.area.requestRedraw();
+    })) && bool(frame.area.requestFrame()), "Queue a callback before the first paint opportunity");
+    frame.ink = {80, 10, 30};
+    test::check(InvalidateRect(host.window(), nullptr, FALSE) != FALSE, "Request paint without delivering the timer");
+    UpdateWindow(host.window());
+    const auto content = test::requireValue(frame.area.content());
+    test::check(frame.calls.size() == 1 && frame.calls.front() == frame.now && host.frames() == before + 1 &&
+                content.commands.size() == 1 && content.commands.front().color == frame.ink &&
+                !host.scheduledTimerDelay(), "Paint starts a new frame, delivers its redraw and leaves the timer idle");
+}
+
+void frameStop(bool paintFirst) {
+    SplitFrame frame;
+    auto& host = frame.host;
+    const auto before = host.frames();
+    test::check(bool(frame.area.onFrame([&](const FrameInfo& info) -> Result {
+        frame.calls.push_back(info.time);
+        frame.area.requestRedraw();
+        frame.area.requestFrame();
+        throw std::runtime_error("Stop during native frame preparation");
+    })) && bool(frame.area.requestFrame()), "Queue a callback that stops the UI");
+    if (paintFirst) {
+        InvalidateRect(host.window(), nullptr, FALSE);
+        UpdateWindow(host.window());
+    } else {
+        host.deliverTimerForTest();
+    }
+    test::check(frame.calls.size() == 1 && frame.ui->stopReason() && !host.window() &&
+                host.frames() == before && !host.scheduledTimerDelay(),
+                "The native stop path closes the window without presenting or scheduling the continuation");
+}
+
+void independentFrames() {
+    using namespace std::chrono_literals;
+    SplitFrame first;
+    SplitFrame second;
+    UpdateWindow(first.host.window());
+    const auto firstBefore = first.host.frames(), secondBefore = second.host.frames();
+    const auto initialTime = first.now;
+    test::check(bool(first.area.onFrame([&](const FrameInfo& info) {
+        first.calls.push_back(info.time);
+        auto redraw = first.area.requestRedraw();
+        if (!redraw) return redraw;
+        return detail::access(*first.ui).keyDown({.key = Key::right});
+    })) && bool(first.area.requestFrame()), "Queue a callback and transition in the first window");
+    first.host.deliverTimerForTest();
+    first.now += 200ms;
+    second.now += 500ms;
+    test::check(bool(second.area.onFrame([&](const FrameInfo& info) {
+        second.calls.push_back(info.time);
+        return second.area.requestRedraw();
+    })) && bool(second.area.requestFrame()), "Queue a redraw in the second window");
+    InvalidateRect(second.host.window(), nullptr, FALSE);
+    UpdateWindow(second.host.window());
+    test::check(first.host.frames() == firstBefore && second.host.frames() == secondBefore + 1 &&
+                second.calls.size() == 1 && second.calls.front() == second.now,
+                "The second window draws while the first awaits paint");
+    UpdateWindow(first.host.window());
+    test::check(first.host.frames() == firstBefore + 1 && first.calls.size() == 1 &&
+                first.calls.front() == initialTime && paintedThumbAt(first.host, first.slider, "volume", 0.45),
+                "The first window draws once at the held sample");
+}
+
+void restoredPaint(std::wstring_view scenario) {
+    using namespace std::chrono_literals;
+    bool covered = false;
+    SplitFrame frame;
+    auto& host = frame.host;
+    const HWND window = host.window();
+    const bool occlusion = scenario == L"restore_from_occlusion";
+    host.hiddenSource([window] { return !IsWindowVisible(window) || IsIconic(window); });
+    host.coveredSource([&covered] { return covered; });
+    const auto before = host.frames();
+    const auto initialTime = frame.now;
+    frame.ink = {90, 30, 10};
+    test::check(bool(frame.area.onFrame([&](const FrameInfo& info) {
+        frame.calls.push_back(info.time);
+        if (frame.calls.size() != 1) return Result{};
+        auto redraw = frame.area.requestRedraw();
+        if (!redraw) return redraw;
+        auto continuation = frame.area.requestFrame();
+        if (!continuation) return continuation;
+        return detail::access(*frame.ui).keyDown({.key = Key::right});
+    })) && bool(frame.area.requestFrame()), "Request initial callback");
+    host.deliverTimerForTest();
+    test::check(frame.calls.size() == 1 && frame.calls.front() == initialTime &&
+                host.frames() == before && frame.volume == 50,
+                "Timer dispatches the callback before painting");
+
+    if (occlusion) {
+        covered = true;
+        host.deliverTimerForTest();
+        test::check(host.scheduledTimerDelay() == 250, "Occluded host polls visibility");
+    } else {
+        ShowWindow(window, scenario == L"restore_from_hide" ? SW_HIDE : SW_SHOWMINNOACTIVE);
+    }
+    test::check(host.frames() == before && frame.calls.size() == 1 &&
+                !test::requireValue(frame.ui->animating()),
+                "Pause lands the transition without painting or replaying the callback");
+
+    frame.now += 16ms;
+    if (occlusion) {
+        covered = false;
+        host.deliverTimerForTest();
+    } else {
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+    }
+    test::check(host.frames() == before && frame.calls.size() == 1 &&
+                IsWindowVisible(window) && !IsIconic(window), "Restore before paint");
+    test::check(bool(detail::access(*frame.ui).keyDown({.key = Key::right})) &&
+                frame.volume == 55 && test::requireValue(frame.ui->animating()),
+                "Start a transition after restoration to distinguish the frame samples");
+
+    frame.now += 200ms;
+    UpdateWindow(window);
+    const auto content = test::requireValue(frame.area.content());
+    test::check(host.frames() == before + 1 && content.commands.size() == 1 &&
+                content.commands.front().color == frame.ink,
+                "First paint delivers the pending redraw");
+    test::check(paintedThumbAt(host, frame.slider, "volume", 0.55),
+                "First paint after restoration lands the slider at 55");
+    test::check(frame.calls.size() == 2 && frame.calls.back() == frame.now,
+                "Continuation runs once with the restored frame time");
+    const auto finished = host.frames();
+    frame.now += 16ms;
+    host.deliverTimerForTest();
+    UpdateWindow(window);
+    test::check(frame.calls.size() == 2 && host.frames() == finished && !host.scheduledTimerDelay(),
+                "Completed work leaves the host idle");
+}
+
+void redrawWithContinuation(bool cancel) {
+    using namespace std::chrono_literals;
+    SplitFrame frame;
+    auto& host = frame.host;
+    test::check(bool(frame.area.onFrame([&](const FrameInfo& info) {
+        frame.calls.push_back(info.time);
+        if (frame.calls.size() != 1) return Result{};
+        auto redraw = frame.area.requestRedraw();
+        if (!redraw) return redraw;
+        return frame.area.requestFrame();
+    })) && bool(frame.area.requestFrame()), "Request a callback that redraws and continues");
+    frame.ink = {80, 10, 30};
+    const auto before = host.frames();
+    host.deliverTimerForTest();
+    test::check(frame.calls.size() == 1 && frame.calls.front() == frame.now && host.frames() == before &&
+                test::requireValue(frame.area.content()).pending && host.scheduledTimerDelay(),
+                "The timer leaves both a redraw and another callback outstanding");
+
+    if (cancel) {
+        test::check(bool(frame.area.cancelFrame()) && !host.scheduledTimerDelay(),
+                    "Canceling the continuation disarms its timer");
+    } else {
+        frame.now += 100ms;
+        host.deliverTimerForTest();
+        test::check(frame.calls.size() == 1 && host.frames() == before, "The overdue timer waits for the first paint");
+    }
+    UpdateWindow(host.window());
+    const auto content = test::requireValue(frame.area.content());
+    test::check(host.frames() == before + 1 && frame.calls.size() == 1 && !content.pending &&
+                content.commands.size() == 1 && content.commands.front().color == frame.ink,
+                "Paint delivers the redraw without running another callback");
+
+    if (cancel) {
+        test::check(!host.scheduledTimerDelay(), "Paint does not reschedule the canceled callback");
+        frame.now += 100ms;
+        test::check(InvalidateRect(host.window(), nullptr, FALSE) != FALSE, "Request an unrelated paint");
+        UpdateWindow(host.window());
+        test::check(host.frames() == before + 2 && frame.calls.size() == 1 && !host.scheduledTimerDelay(),
+                    "The canceled callback stays canceled on a later frame");
+        return;
+    }
+
+    test::check(host.scheduledTimerDelay(), "The continuation is still scheduled after paint");
+    frame.now += 16ms;
+    host.deliverTimerForTest();
+    test::check(frame.calls.size() == 2 && frame.calls.back() == frame.now && host.frames() == before + 1 &&
+                !GetUpdateRect(host.window(), nullptr, FALSE) && !host.scheduledTimerDelay(),
+                "The continuation runs once at the new time without another paint or timer");
+}
+
 struct ProcessCpu {
     std::uint64_t ticks = 0, cycles = 0;
 
@@ -500,7 +814,7 @@ int drawingFrames() {
     host.hiddenSource([&] { return hidden || IsIconic(host.window()); });
     host.coveredSource([&] { return covered; });
     auto now = std::chrono::steady_clock::now();
-    detail::access(ui).animationTime([&] { return now; });
+    host.clockSource([&] { return now; });
     host.pump();
     host.paint();
     std::vector<std::chrono::steady_clock::time_point> calls;
@@ -680,12 +994,14 @@ std::string windowsBuild() {
 void drawListInitial(const Appearance& appearance, Report& report, std::ofstream* gpuTsv = nullptr, const std::filesystem::path& evidence = {}) {
     const char* names[] = {"v01-a","v01-b","v01-c","v01-d","v01-e","v02-a","v02-b","v02-c","v03-a","v03-b"};
     for (int scenario=0; scenario<10; ++scenario) for (float scale : {1.f,1.5f}) {
-        Fixture f(appearance, true);
+        Fixture f(appearance, true, false,
+                  scenario == 6 ? Fixture::Coverage::unobscured : Fixture::Coverage::native);
         f.host.forceScale(scale);
         f.host.clientSize(scale == 1.f ? 960 : 640, scale == 1.f ? 720 : 480);
         f.settle();
         auto& h=f.form.handles; auto& state=detail::access(f.form.ui);
         bool setup=true;
+        std::string setupDetails;
         if(scenario<5) {
             setup=bool(h.name.focus());
             if(scenario==1) setup=setup && bool(state.select(f.ids.name,0,2));
@@ -696,7 +1012,21 @@ void drawListInitial(const Appearance& appearance, Report& report, std::ofstream
             setup=bool(h.tabs.activate({"v02"})); auto& list=*f.form.list;
             state.setSystemKeyboardCues(true);  // indicator shown, as after a key press; programmatic focus alone does not show it
             if(scenario==5) setup=setup && bool(list.handles.twenty.invoke()) && bool(list.handles.list.select({"T003"})) && bool(list.handles.list.focus());
-            if(scenario==6) { setup=setup && bool(list.handles.hundred.invoke()) && bool(list.handles.list.focus()); f.tap(VK_END); setup=setup && list.selection()==OptionValue{"T100"} && test::requireValue(list.handles.list.describe()).candidate==OptionValue{"T100"}; }
+            if (scenario == 6) {
+                const bool activated = setup;
+                const bool populated = activated && bool(list.handles.hundred.invoke());
+                const bool focused = populated && bool(list.handles.list.focus());
+                const auto presents = f.host.frames();
+                f.tap(VK_END);
+                const auto selected = list.selection();
+                const auto described = list.handles.list.describe();
+                const auto candidate = described.value ? described.value->candidate : std::nullopt;
+                setup = focused && selected == OptionValue{"T100"} && candidate == OptionValue{"T100"};
+                setupDetails = " tab=" + std::to_string(activated) + " populated=" + std::to_string(populated) +
+                    " focused=" + std::to_string(focused) + " End selected=" + (selected ? selected->id : "<none>") +
+                    " candidate=" + (candidate ? candidate->id : "<none>") + " hidden=" + std::to_string(f.host.windowHidden()) +
+                    " presents=" + std::to_string(f.host.frames() - presents);
+            }
             if(scenario==7) setup=setup && bool(list.handles.zero.invoke());
         } else {
             setup=bool(h.tabs.activate({"v03"}));
@@ -710,9 +1040,12 @@ void drawListInitial(const Appearance& appearance, Report& report, std::ofstream
             auto frame=f.host.layout(width,height,scale,f.form.scroll,{});
             auto item=frame.find(f.form.list->handles.list);
             setup=item && !item->options.empty() && intersect(item->options.back(),item->clip)==item->options.back();
+            setupDetails += " placement=" + std::to_string(item != nullptr) +
+                " options=" + std::to_string(item ? item->options.size() : 0) +
+                " offset=" + std::to_string(frame.offset) + " fully revealed=" + std::to_string(setup);
         }
         bool matched=setup && f.host.compareLegacy(width,height,scale);
-        report.check("DL01", matched, std::string(names[scenario])+" scale="+std::to_string(scale)+" setup="+std::to_string(setup));
+        report.check("DL01", matched, std::string(names[scenario])+" scale="+std::to_string(scale)+" setup="+std::to_string(setup)+setupDetails);
         auto comparison=f.host.compareGpu(width,height,scale);
         const unsigned required = scenario==0 ? 3u : scenario==1 ? 4u : scenario==2 ? 10u : scenario==3 ? 48u : scenario==4 ? 5u : scenario==5 || scenario==6 ? 5u : scenario==9 ? 1u : 0u;
         auto hasRole=[&](std::string_view owner, unsigned role, bool requirePopup=false){
@@ -727,7 +1060,7 @@ void drawListInitial(const Appearance& appearance, Report& report, std::ofstream
         if(scenario==5 || scenario==6){auto id=test::requireValue(f.form.list->handles.list.describe()).id;rolePresence &= hasRole(id,1) && hasRole(id,4);}
         if(scenario==9)rolePresence &= hasRole(test::requireValue(h.dialogCancel.describe()).id,1);
         bool pass=setup && bool(comparison) && rolePresence;
-        report.check("GC01", pass, std::string(names[scenario])+" scale="+std::to_string(scale)+" roles="+std::to_string(comparison.roles));
+        report.check("GC01", pass, std::string(names[scenario])+" scale="+std::to_string(scale)+" roles="+std::to_string(comparison.roles)+setupDetails);
         if(gpuTsv){
             auto key=report.appearance+"-"+names[scenario]+"-"+(scale==1.f?"100":"150");
             writeComparisonBmp(evidence/(key+"-cpu.bmp"), comparison.reference);
@@ -794,14 +1127,22 @@ int demoCompare(const std::filesystem::path& evidence) {
             host.pump();
             if(const auto* nav=host.frame().find(demo.nav)) { demo.scroll.offset+=nav->bounds.y+nav->bounds.h/2-(scale==1.f?720:480)/2; host.pump(); }
         }
-        if(scenario==8) setup &= bool(demo.nav.select({"about"}));  // the vertical writing label (#82)
         // The real mouse is wherever the person running this left it, and the host reads it when the window takes the focus (and
         // Windows may send a mouse move when the window appears under it): a hovered row or dropdown would change the picture. The
         // pictures are about the focus indicator, so the pointer stays out of them. Production behavior is untouched.
         host.pump(); detail::access(demo.ui).pointerLeft(); setup &= !detail::access(demo.ui).hoverTarget();
+        if (scenario == 8) {
+            // Publish the current page, then compare About before the next native paint.
+            host.paint();
+            setup &= host.frame().viewport.w > 0 && !host.frame().find(demo.aboutVertical());
+            setup &= bool(demo.nav.select({"about"}));
+            detail::access(demo.ui).pointerLeft();
+            setup &= !detail::access(demo.ui).hoverTarget();
+        }
         // Tab triggers validation. Reveal the invalid field for the comparison after focus moves on.
         if (scenario == 1 && setup) host.layout(960, 720, scale, demo.scroll, "general.name");
-        auto result=host.compareGpu(960,720,scale);
+        Frame comparedFrame;
+        auto result=host.compareGpu(960,720,scale,0,scenario == 8 ? &comparedFrame : nullptr);
         auto hasRole=[&](std::string_view owner, unsigned role) {
             return test::hasPaintRole(result, owner, static_cast<detail::PaintRole>(role));
         };
@@ -810,7 +1151,10 @@ int demoCompare(const std::filesystem::path& evidence) {
         if(scenario==1) cues=hasRole("general.name",32) && (hasRole("general.name",16) || hasRole("general.name.error",16));
         if(scenario==2) cues=hasRole("items.list",1) && hasRole("items.list",4);
         if(scenario==7) cues=hasRole("app.nav",1);
-        if(scenario==8) cues=test::matchesVerticalLabel(result, host.frame().find(demo.aboutVertical()));
+        if (scenario == 8) {
+            cues = test::matchesVerticalLabel(result, comparedFrame.find(demo.aboutVertical()));
+            setup &= !host.frame().find(demo.aboutVertical());
+        }
         bool pass=setup && bool(result) && cues; ++rows; if(!pass) ++failures;
         std::string name="SD-"+std::string(1,char('a'+scenario));
         std::string key=name+"-"+(appearance==&webAppearance()?"web":"material")+(dark?"-dark":"-light")+(scale==1.f?"-100":"-150");
@@ -824,7 +1168,15 @@ int demoCompare(const std::filesystem::path& evidence) {
             << '\t' << double(result.comparison.differentPixels)/(960*720) << '\t' << result.comparison.maximumDifference << '\t' << result.roles << '\t' << result.failedRoles << '\t';
         for(const auto& region:result.regions) out << region.owner << ':' << region.role << ':' << (region.passed?"PASS":"FAIL") << ',';
         out << '\t' << (pass?"PASS":"FAIL") << '\n';
-        std::cout << key << (pass?" PASS":" FAIL") << " setup=" << setup << '\n';
+        std::cout << key << (pass?" PASS":" FAIL") << " setup=" << setup;
+        if (scenario == 8) {
+            const auto* label = comparedFrame.find(demo.aboutVertical());
+            const auto visible = label ? intersect(intersect(label->bounds, label->clip),
+                {0, 0, result.reference.width, result.reference.height}) : Rect{};
+            std::cout << " placement=" << (label != nullptr) << " vertical=" << (label && label->vertical)
+                      << " clipped size=" << visible.w << 'x' << visible.h << " label pixels=" << cues;
+        }
+        std::cout << '\n';
     }
     for (const auto* appearance : {&webAppearance(), &materialAppearance()}) {
         Fixture f(*appearance, true);
@@ -858,6 +1210,10 @@ int demoCompare(const std::filesystem::path& evidence) {
 
 void tabsNative(const Appearance& appearance, Report& report, const std::filesystem::path& folder) {
     Fixture f(appearance, true);
+    if (!focusFixtureWindow(f.host.window())) {
+        report.check("C09-native", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     auto& h = f.form.handles;
     h.name.setValue(u"draft");
     h.tabs.focus(); f.settle();
@@ -879,41 +1235,66 @@ void tabsNative(const Appearance& appearance, Report& report, const std::filesys
 }
 
 void progressNative(const Appearance& appearance, Report& report, const std::filesystem::path& folder) {
-    Fixture f(appearance, true);
+    Fixture f(appearance, true, false, Fixture::Coverage::unobscured);
     auto& h = f.form.handles;
     h.tabs.activate({"v03"});
     f.settle();
     bool passed = true;
+    std::string details;
     const struct { ButtonHandle button; int source; int displayed; } cases[] = {
         {h.progressZero, 0, 0}, {h.progressHalf, 50, 50}, {h.progressFull, 100, 100},
         {h.progressBelow, -10, 0}, {h.progressAbove, 110, 100}
     };
     for (const auto& c : cases) {
-        c.button.focus(); f.tap(VK_RETURN); f.settle();
+        const bool focused = bool(c.button.focus());
+        f.tap(VK_RETURN); f.settle();
         Image pixels{1, 1, {}};
         auto path = folder / (report.appearance + (c.source == 50 ? "-v03-50.bmp" : "-v03-p07.bmp"));
         auto frame = f.host.render(960, 720, 1.f, path, &pixels);
         const auto* item = frame.find(h.progress);
-        if (!item || item->progressTrack.w < 4) { passed = false; continue; }
-        auto track = item->progressTrack;
+        const auto source = f.form.progress();
+        const auto progress = h.progress.describe();
+        const bool displayed = progress.value && progress.value->numericValue == c.displayed;
+        auto number = std::to_string(c.source);
+        const auto label = h.progressSource.describe();
+        const bool sourceLabel = label.value && label.value->value.find(
+            std::u16string(number.begin(), number.end())) != std::u16string::npos;
+        details += " [expected source=" + number + " focused=" + std::to_string(focused) +
+            " source=" + std::to_string(source) + " clamped semantics=" +
+            std::to_string(displayed) + " source label=" + std::to_string(sourceLabel);
+        const Rect track = item ? item->progressTrack : Rect{};
+        const int sampleY = track.y + track.h / 2;
+        const int leftX = track.x + track.w / 4;
+        const int rightX = track.x + 3 * track.w / 4;
+        if (track.w < 4 || sampleY < 0 || sampleY >= pixels.height || leftX < 0 || rightX >= pixels.width ||
+            pixels.pixels.size() < (static_cast<std::size_t>(sampleY) * pixels.width + rightX) * 4 + 3) {
+            passed = false;
+            details += " invalid track]";
+            continue;
+        }
         auto at = [&](int x) {
-            auto i = (static_cast<std::size_t>((track.y + track.h / 2)) * pixels.width + x) * 4;
+            auto i = (static_cast<std::size_t>(sampleY) * pixels.width + x) * 4;
             return Color{pixels.pixels[i], pixels.pixels[i + 1], pixels.pixels[i + 2]};
         };
         auto matches = [](Color a, Color b) { return a.r == b.r && a.g == b.g && a.b == b.b; };
         auto palette = test::requireValue(appearance.palette());
-        auto quarter = at(track.x + track.w / 4), threeQuarters = at(track.x + 3 * track.w / 4);
+        auto quarter = at(leftX), threeQuarters = at(rightX);
         auto expectedLeft = c.displayed >= 50 ? palette.accent : palette.border;
         auto expectedRight = c.displayed == 100 ? palette.accent : palette.border;
-        auto number = std::to_string(c.source);
-        passed = passed && f.form.progress() == c.source && test::requireValue(h.progress.describe()).numericValue == c.displayed &&
-            test::requireValue(h.progressSource.describe()).value.find(std::u16string(number.begin(), number.end())) != std::u16string::npos &&
-            matches(quarter, expectedLeft) && matches(threeQuarters, expectedRight);
+        const bool leftPixel = matches(quarter, expectedLeft);
+        const bool rightPixel = matches(threeQuarters, expectedRight);
+        details += " quarter=" + std::to_string(leftPixel) + " three quarters=" + std::to_string(rightPixel) + "]";
+        passed = passed && source == c.source && displayed && sourceLabel && leftPixel && rightPixel;
     }
     int frames = f.host.frames();
+    int paints = f.host.paintMessages();
     f.form.updateProgress(50); f.host.pump();
-    passed = passed && f.host.frames() > frames && test::requireValue(h.progress.describe()).value == u"50%";
-    report.check("P07-progress", passed, "Keyboard fixtures drive 0/50/100/-10/110; source and clamped semantics agree with track pixels; external update repaints");
+    const int presents = f.host.frames() - frames;
+    const auto progress = h.progress.describe();
+    const bool updated = progress.value && progress.value->value == u"50%";
+    report.check("P07-progress", passed && presents > 0 && updated, details +
+        " external 50%=" + std::to_string(updated) + " WM_PAINT=" + std::to_string(f.host.paintMessages() - paints) +
+        " presents=" + std::to_string(presents) + " hidden=" + std::to_string(f.host.windowHidden()));
 }
 
 void tooltipNative(const Appearance& appearance, Report& report, const std::filesystem::path& folder) {
@@ -1025,6 +1406,10 @@ void hoverNative(const Appearance& appearance, Report& report) {
 // Native twin of the core focus-visibility cases (#72): real window messages drive the display state.
 void focusVisibilityNative(const Appearance& appearance, Report& report) {
     Fixture f(appearance, true);
+    if (!focusFixtureWindow(f.host.window())) {
+        report.check("F72-native-focus-visibility", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     auto& state = detail::access(f.form.ui);
     BOOL systemOn = FALSE; SystemParametersInfoW(SPI_GETKEYBOARDCUES, 0, &systemOn, 0);
     auto shown = [&] { return f.form.ui.focusIndicatorVisible(); };
@@ -1188,6 +1573,10 @@ void longDropdownNative(const Appearance& appearance, Report& report) {
     auto root=layout::row({layout::component(dropdown)},8);
     DesktopConfig settings; DesktopHost host(ui,appearance,[&] { return root; },scroll,settings,false,true);
     ShowWindow(host.window(),SW_SHOWNOACTIVATE); host.forceScale(1.f); host.clientSize(640,480);
+    if (!focusFixtureWindow(host.window())) {
+        report.check("DD-native", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     dropdown.open(); host.pump(); host.paint();
     auto post=[&](UINT message,WPARAM w,LPARAM l) { PostMessageW(host.window(),message,w,l); host.pump(); };
     auto region=host.frame().regions.back();
@@ -1286,6 +1675,10 @@ void enterActivatesOnce(const Appearance& appearance, Report& report) {
 
 void pointerActivationRules(const Appearance& appearance, Report& report) {
     Fixture f(appearance);
+    if (!focusFixtureWindow(f.host.window())) {
+        report.check("AC06-F10-N02", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     f.form.handles.apply.focus(); f.settle();
     auto apply = f.center(f.ids.apply);
     f.mouse(WM_LBUTTONDOWN, apply, MK_LBUTTON);
@@ -1307,8 +1700,41 @@ void pointerActivationRules(const Appearance& appearance, Report& report) {
     // native click and WM_CHAR it would need are translated by the checks above and AC07-R01.
 }
 
-void pointerSelectionAndClipboard(const Appearance& appearance, Report& report) {
+// The candidate runner owns a disposable desktop. Give both copy tests a
+// known non-Alpha starting value and require real text to be restored.
+constexpr auto clipboardSeed = u"Isoduo clipboard trial";
+bool beginClipboardTrial(Fixture& f, Report& report) {
+    const auto window = f.host.window();
+    SetForegroundWindow(window);
+    SetFocus(window);
+    f.host.pump();
+    detail::WindowsClipboard clipboard(window);
+    if (GetForegroundWindow() == window && GetFocus() == window && clipboard.write(clipboardSeed)) {
+        auto saved = clipboard.read();
+        if (saved && test::requireValue(saved) == clipboardSeed) return true;
+    }
+    report.record("AC08-setup", "UNAVAILABLE", "Cannot acquire foreground focus or seed clipboard");
+    ++report.failures;
+    return false;
+}
+
+bool checkClipboardTrial(Fixture& f, Report& report, detail::WindowsClipboard& clipboard) {
+    if (GetForegroundWindow() != f.host.window() || GetFocus() != f.host.window()) {
+        report.record("AC08-focus", "UNAVAILABLE", "Lost foreground focus");
+        ++report.failures;
+        return false;
+    }
+    auto restored = clipboard.read();
+    return restored && test::requireValue(restored) == clipboardSeed;
+}
+
+void pointerSelectionAndClipboard(const Appearance& appearance, Report& report, bool trial = false) {
     Fixture f(appearance);
+    if (trial && !beginClipboardTrial(f, report)) return;
+    if (!trial && !focusFixtureWindow(f.host.window())) {
+        report.check("AC08-pointer-clipboard", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     auto& ui = f.form.ui;
     detail::access(ui).setValue(f.ids.name, u"Alpha 中文");
     f.host.paint();
@@ -1319,14 +1745,14 @@ void pointerSelectionAndClipboard(const Appearance& appearance, Report& report) 
     int y = field.bounds.y + field.textField.editor.y + field.textField.editor.h / 2;
     f.mouse(WM_LBUTTONDOWN, {xOf(5), y}, MK_LBUTTON);
     f.mouse(WM_LBUTTONUP, {xOf(5), y});
-    auto placed = detail::access(ui).edit(f.ids.name)->selection;
+    auto placed = detail::access(ui).editSnapshot(f.ids.name)->selection;
     f.mouse(WM_LBUTTONDOWN, {xOf(8), y}, MK_LBUTTON | MK_SHIFT);
     f.mouse(WM_LBUTTONUP, {xOf(8), y});
-    auto extended = detail::access(ui).edit(f.ids.name)->selection;
+    auto extended = detail::access(ui).editSnapshot(f.ids.name)->selection;
     f.mouse(WM_LBUTTONDOWN, {xOf(0), y}, MK_LBUTTON);
     f.mouse(WM_MOUSEMOVE, {xOf(5), y}, MK_LBUTTON);
     f.mouse(WM_LBUTTONUP, {xOf(5), y});
-    auto dragged = detail::access(ui).edit(f.ids.name)->selection;
+    auto dragged = detail::access(ui).editSnapshot(f.ids.name)->selection;
     detail::WindowsClipboard clipboard(f.host.window());
     auto saved = clipboard.read();
     if (saved.status != Status::ok && saved.status != Status::notSupported) {
@@ -1342,6 +1768,7 @@ void pointerSelectionAndClipboard(const Appearance& appearance, Report& report) 
     f.chord('Z');
     auto undone = detail::access(ui).text(f.ids.name);
     bool restored = saved.status == Status::notSupported || (saved && clipboard.write(test::requireValue(saved)));
+    if (trial) restored = checkClipboardTrial(f, report, clipboard) && restored;
     report.check("AC08-pointer-clipboard",
                  placed.anchor == 5 && placed.caret == 5 && extended.anchor == 5 && extended.caret == 8 && dragged.anchor == 0 &&
                      dragged.caret == 5 && (copied && test::requireValue(copied) == u"Alpha") && supplied && pasted == u"X Y" && undone == u"Alpha \u4e2d\u6587" && restored,
@@ -1358,6 +1785,10 @@ void pointerSelectionAndClipboard(const Appearance& appearance, Report& report) 
 // tests/host_session_pointer.cpp; this proves the messages reach them and the menu is painted.
 void contextMenuNative(const Appearance& appearance, Report& report) {
     Fixture f(appearance);
+    if (!focusFixtureWindow(f.host.window())) {
+        report.check("CM-open-on-release", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     auto& ui = f.form.ui;
     auto& core = detail::access(ui);
     const std::string field = f.ids.name;
@@ -1368,7 +1799,7 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
     auto xOf = [&](unsigned offset) { return name.bounds.x + name.textField.editor.x + static_cast<int>(name.run.x(offset) - name.offset); };
     auto panel = [&]() -> const Placement* { return f.host.frame().menuPanel(); };
     auto open = [&] { return core.menuOpen(); };
-    auto selection = [&] { return core.edit(field)->selection; };
+    auto selection = [&] { return core.editSnapshot(field)->selection; };
     auto highlighted = [&]() -> std::string {
         auto menu = ui.contextMenu();
         if (menu) for (const auto& item : test::requireValue(menu).items) if (item.highlighted) return item.id;
@@ -1415,15 +1846,22 @@ void contextMenuNative(const Appearance& appearance, Report& report) {
     };
     withShift([&] { f.post(WM_SYSKEYDOWN, VK_F10, keyLparam(VK_F10, false, false)); f.host.pump(); });
     f.post(WM_SYSKEYUP, VK_F10, keyLparam(VK_F10, false, true) | (1LL << 29)); f.host.pump(); f.settle();
-    const bool shiftF10 = open();
+    if (!open() || core.focused() != field) {
+        report.check("CM-shift-f10-alt-f10", false, "Shift+F10 did not open the field menu before Alt");
+        return;
+    }
     f.post(WM_SYSKEYDOWN, VK_MENU, keyLparam(VK_MENU, false, false) | (1LL << 29)); f.host.pump(); f.settle();
     const bool altClosed = !open();
     const auto altUp = SendMessageW(f.host.window(), WM_SYSKEYUP, VK_MENU, keyLparam(VK_MENU, false, true) | (1LL << 29));
     withShift([&] { f.post(WM_SYSKEYDOWN, VK_F10, keyLparam(VK_F10, false, false)); f.host.pump(); });
+    if (!open() || core.focused() != field) {
+        report.check("CM-shift-f10-alt-f10", false, "Shift+F10 did not reopen the field menu before F10");
+        return;
+    }
     f.post(WM_SYSKEYDOWN, VK_F10, keyLparam(VK_F10, false, false)); f.host.pump(); f.settle();
     const bool f10Closed = !open();
-    report.check("CM-shift-f10-alt-f10", shiftF10 && altClosed && altUp == 0 && f10Closed,
-                 std::string("Shift+F10 opens=") + (shiftF10 ? "yes" : "NO") + ", Alt closes=" + (altClosed ? "yes" : "NO") + ", Alt release swallowed=" + (altUp == 0 ? "yes" : "NO") + ", F10 closes=" + (f10Closed ? "yes" : "NO"));
+    report.check("CM-shift-f10-alt-f10", altClosed && altUp == 0 && f10Closed,
+                 std::string("Shift+F10 opens both times, Alt closes=") + (altClosed ? "yes" : "NO") + ", Alt release swallowed=" + (altUp == 0 ? "yes" : "NO") + ", F10 closes=" + (f10Closed ? "yes" : "NO"));
     // 5. Space runs the highlighted item and its character does not type into the field.
     core.select(field, 0, 5); f.settle();
     const auto beforeText = core.text(field);
@@ -1527,6 +1965,10 @@ void multilineNative(const Appearance& appearance, Report& report, const std::fi
     DesktopConfig options; options.title = u"Isoduo multi-line verification";
     DesktopHost host(ui, appearance, [&] { return layout::column({layout::component(note)}, 12, 12); }, scroll, options, true, true);
     ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+    if (!focusFixtureWindow(host.window())) {
+        report.check("ML-setup", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     host.forceScale(1.f);
     host.clientSize(600, 400);
     host.pump(); host.paint();
@@ -1542,7 +1984,7 @@ void multilineNative(const Appearance& appearance, Report& report, const std::fi
         SetKeyboardState(state);
     };
     auto placed = [&]() { return *detail::findPlacement(host.frame(), "note"); };  // a copy: repaints replace the frame
-    auto caret = [&]() { return detail::access(ui).edit("note")->selection; };
+    auto caret = [&]() { return detail::access(ui).editSnapshot("note")->selection; };
     auto line = [&] { return note.scrollLine().value.value_or(~0u); };
     note.focus(); host.pump(); host.paint();
     for (char16_t digit = u'1'; digit <= u'6'; ++digit) {
@@ -1742,6 +2184,10 @@ void wordSelectNative(const Appearance& appearance, Report& report) {
     DesktopConfig options; options.title = u"Isoduo word selection verification";
     DesktopHost host(ui, appearance, [&] { return layout::column({layout::component(fieldHandle)}, 12, 12); }, scroll, options, true, true);
     ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+    if (!focusFixtureWindow(host.window())) {
+        report.check("WS-setup", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     host.forceScale(1.f);
     host.clientSize(600, 400);
     host.pump(); host.paint();
@@ -1757,7 +2203,7 @@ void wordSelectNative(const Appearance& appearance, Report& report) {
         SetKeyboardState(state);
     };
     auto placed = [&](const char* id) { return *detail::findPlacement(host.frame(), id); };  // a copy: repaints replace the frame
-    auto selection = [&](const char* id) { return detail::access(ui).edit(id)->selection; };
+    auto selection = [&](const char* id) { return detail::access(ui).editSnapshot(id)->selection; };
     // The middle of the character starting at `offset` in the single-line field.
     auto atChar = [&](unsigned offset) { auto p = placed("line"); return POINT{(p.caretX(offset) + p.caretX(offset + 1)) / 2, p.bounds.y + p.textField.editor.y + p.textField.editor.h / 2}; };
     auto click = [&](POINT point) { post(WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(point.x, point.y)); post(WM_LBUTTONUP, 0, MAKELPARAM(point.x, point.y)); };
@@ -1811,13 +2257,17 @@ void justifyNative(const Appearance& appearance, Report& report, const std::file
     DesktopConfig options; options.title = u"Isoduo justified text verification";
     DesktopHost host(ui, appearance, [&] { return layout::column({layout::component(sample), layout::component(note)}, 12, 12); }, scroll, options, true, true);
     ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+    if (!focusFixtureWindow(host.window())) {
+        report.check("JU-setup", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     host.forceScale(1.f);
     host.clientSize(560, 460);
     host.pump(); host.paint();
     auto hwnd = host.window();
     auto post = [&](UINT message, WPARAM w, LPARAM l) { PostMessageW(hwnd, message, w, l); host.pump(); host.paint(); };
     auto placed = [&](const char* id) { return *detail::findPlacement(host.frame(), id); };  // a copy: repaints replace the frame
-    auto caret = [&]() { return detail::access(ui).edit("note")->selection; };
+    auto caret = [&]() { return detail::access(ui).editSnapshot("note")->selection; };
     detail::Text shaper; detail::ShapedMeasure measure(shaper);
 
     // JU01: the label. Every line but the last is stretched, its visible text ends at the label's right edge.
@@ -1896,8 +2346,9 @@ void justifyNative(const Appearance& appearance, Report& report, const std::file
 }
 
 // Reproduce a clipboard manager briefly holding the OS clipboard during a real key chord.
-void clipboardContention(const Appearance& appearance, Report& report) {
+void clipboardContention(const Appearance& appearance, Report& report, bool trial = false) {
     Fixture f(appearance);
+    if (trial && !beginClipboardTrial(f, report)) return;
     auto& ui = detail::access(f.form.ui);
     detail::WindowsClipboard clipboard(f.host.window());
     auto saved = clipboard.read();
@@ -1910,8 +2361,12 @@ void clipboardContention(const Appearance& appearance, Report& report) {
     ui.select(f.ids.name, 0, 5);
 
     auto heldDuring = [&](const std::function<void()>& action) {
-        HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!ready) return false;
+        HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr), starting = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!ready || !starting) {
+            if (ready) CloseHandle(ready);
+            if (starting) CloseHandle(starting);
+            return false;
+        }
         std::atomic<bool> acquired = false;
         std::thread holder([&] {
             for (int i = 0; i < 200; ++i) {
@@ -1919,13 +2374,21 @@ void clipboardContention(const Appearance& appearance, Report& report) {
                 Sleep(5);
             }
             SetEvent(ready);
-            if (acquired) { Sleep(60); CloseClipboard(); }
+            if (acquired) {
+                // The 60 ms count from the start of the action, so a delay before it cannot outlast the hold.
+                WaitForSingleObject(starting, 3000);
+                Sleep(60);
+                CloseClipboard();
+            }
         });
         bool signaled = WaitForSingleObject(ready, 3000) == WAIT_OBJECT_0;
-        if (signaled && acquired) action();
+        const bool held = signaled && acquired;
+        SetEvent(starting);
+        if (held) action();
         holder.join();
         CloseHandle(ready);
-        return signaled && acquired;
+        CloseHandle(starting);
+        return held;
     };
     bool heldCopy = heldDuring([&] { f.chord('C'); });
     auto copied = clipboard.read();
@@ -1934,6 +2397,11 @@ void clipboardContention(const Appearance& appearance, Report& report) {
     bool heldPaste = heldDuring([&] { f.chord('V'); });
     auto pasted = ui.text(f.ids.name);
     bool restored = saved.status == Status::notSupported || (saved && clipboard.write(test::requireValue(saved)));
+    if (trial) restored = checkClipboardTrial(f, report, clipboard) && restored;
+    if (trial && (!heldCopy || !heldPaste)) {
+        report.record("AC08-hold", "UNAVAILABLE", "Could not establish both clipboard holds");
+        ++report.failures;
+    }
     report.check("AC08-clipboard-contention", heldCopy && (copied && test::requireValue(copied) == u"Alpha") && supplied && heldPaste && pasted == u"X Y" && restored,
                  std::string("60ms clipboard hold: copy=") + ((copied && test::requireValue(copied) == u"Alpha") ? "ok" : "failed") + ", paste=" + (pasted == u"X Y" ? "ok" : "failed") +
                      ", fixture write=" + (supplied ? "ok" : "failed") + ", clipboard text restore=" + (saved.status == Status::notSupported ? "no text saved" : restored ? "ok" : "failed"));
@@ -1941,6 +2409,10 @@ void clipboardContention(const Appearance& appearance, Report& report) {
 
 void sliderNative(const Appearance& appearance, Report& report) {
     Fixture f(appearance);
+    if (!focusFixtureWindow(f.host.window())) {
+        report.check("F09-slider", false, "Fixture window did not acquire keyboard focus");
+        return;
+    }
     f.form.handles.volume.focus(); f.settle();
     f.tap(VK_RIGHT);
     bool step = test::requireValue(f.form.handles.volume.draft()) == 45 && f.form.volumeApplied() == 40;
@@ -1987,7 +2459,7 @@ void sliderAnimationNative(const Appearance& appearance, Report& report) {
     f.host.systemAnimationSource([&] { return systemOn; });
     f.host.hiddenSource([&] { return IsIconic(f.host.window()) != FALSE; });
     auto& ui = f.form.ui;
-    auto animating = [&] { return ui.animating().value.value_or(false); };
+    auto animating = [&] { return test::requireValue(ui.animating()); };
     auto pumpFor = [&](int milliseconds) {
         auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
         while (std::chrono::steady_clock::now() < end) {
@@ -2131,21 +2603,28 @@ LRESULT CALLBACK r06ClampedProc(HWND window, UINT message, WPARAM w, LPARAM l) {
 // A native resize reaches one WM_PAINT at the client size the window actually got. The scroll rules of that first
 // frame are checked in tests/host_session_scrolling.cpp.
 void resizeFirstFrameMatchesNext(const Appearance& appearance, Report& report, float scale, bool forceClamp = false) {
-    Fixture f(appearance);
+    Fixture f(appearance, false, false, Fixture::Coverage::unobscured);
     f.host.forceScale(scale);
     detail::access(f.form.ui).invoke(f.ids.longText);
     f.host.clientSize(640, 480);
     f.host.pump();
     UpdateWindow(f.host.window());
+    const auto beforeWheel = f.host.frame().viewport;
+    const int offsetBeforeWheel = f.host.frame().offset;
+    const int presentsBeforeWheel = f.host.frames();
+    const int paintsBeforeWheel = f.host.paintMessages();
     POINT wheelpoint{20, 20}; ClientToScreen(f.host.window(), &wheelpoint);
     f.post(WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-120 * 40)), MAKELPARAM(wheelpoint.x, wheelpoint.y));
     f.host.pump();
     UpdateWindow(f.host.window());
     const int deep = f.host.frame().offset;
+    const int wheelPresents = f.host.frames() - presentsBeforeWheel;
+    const int wheelPaints = f.host.paintMessages() - paintsBeforeWheel;
     RECT initialClient{};
     GetClientRect(f.host.window(), &initialClient);
     if (forceClamp) r06OriginalProc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(f.host.window(), GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&r06ClampedProc)));
     int before = f.host.frames();
+    const int paintsBeforeResize = f.host.paintMessages();
     f.host.clientSize(720, 540);
     f.host.pump();
     UpdateWindow(f.host.window());
@@ -2156,7 +2635,8 @@ void resizeFirstFrameMatchesNext(const Appearance& appearance, Report& report, f
     const int width = client.right - client.left, height = client.bottom - client.top;
     const int requestedWidth = static_cast<int>(720 * scale), requestedHeight = static_cast<int>(540 * scale);
     const bool clamped = width != requestedWidth || height != requestedHeight;
-    int painted = f.host.frames() - before;
+    const int presented = f.host.frames() - before;
+    const int resizePaints = f.host.paintMessages() - paintsBeforeResize;
     InvalidateRect(f.host.window(), nullptr, FALSE);
     UpdateWindow(f.host.window());
     const Frame& second = f.host.frame();
@@ -2165,10 +2645,15 @@ void resizeFirstFrameMatchesNext(const Appearance& appearance, Report& report, f
     for (std::size_t i = 0; same && i < first.items.size(); ++i)
         same = first.items[i].id == second.items[i].id && first.items[i].bounds == second.items[i].bounds &&
                first.items[i].clip == second.items[i].clip;
-    report.check(forceClamp ? "R06-native-150-clamped" : scale > 1 ? "R06-native-150" : "R06-native-100", deep > 0 && painted == 1 && width > 0 && height > 0 && (width != initialClient.right || height != initialClient.bottom) && first.viewport.w == width && (!forceClamp || clamped) && same,
-                 "640x480 wheel to offset " + std::to_string(deep) + "; SetWindowPos 720x540 -> " +
-                     std::to_string(painted) + " WM_PAINT, requested client " + std::to_string(requestedWidth) + "x" + std::to_string(requestedHeight) +
-                     ", actual " + std::to_string(width) + "x" + std::to_string(height) + (clamped ? " (clamped)" : " (unclamped)") + ", first frame offset " + std::to_string(first.offset) + " max " +
+    report.check(forceClamp ? "R06-native-150-clamped" : scale > 1 ? "R06-native-150" : "R06-native-100", deep > 0 && presented == 1 && width > 0 && height > 0 && (width != initialClient.right || height != initialClient.bottom) && first.viewport.w == width && (!forceClamp || clamped) && same,
+                 "pre-wheel viewport " + std::to_string(beforeWheel.w) + "x" + std::to_string(beforeWheel.h) +
+                     ", wheel offset " + std::to_string(offsetBeforeWheel) + " -> " + std::to_string(deep) +
+                     ", wheel WM_PAINT=" + std::to_string(wheelPaints) + " presents=" + std::to_string(wheelPresents) +
+                     ", resize WM_PAINT=" + std::to_string(resizePaints) + " presents=" + std::to_string(presented) +
+                     ", requested client " + std::to_string(requestedWidth) + "x" + std::to_string(requestedHeight) +
+                     ", actual " + std::to_string(width) + "x" + std::to_string(height) + (clamped ? " (clamped)" : " (unclamped)") +
+                     ", first viewport " + std::to_string(first.viewport.w) + "x" + std::to_string(first.viewport.h) +
+                     ", first frame offset " + std::to_string(first.offset) + " max " +
                      std::to_string(first.maximum) + ", identical to the next frame=" + (same ? "yes" : "NO"));
 }
 
@@ -2263,6 +2748,10 @@ void popupDismissalMatrix(const Appearance& appearance, Report& report) {
     for (bool alternate : {false, true}) for (auto size : {std::pair{960, 720}, std::pair{640, 480}})
         for (float scale : {1.f, 1.5f}) {
             Fixture f(appearance, true, alternate);
+            if (!focusFixtureWindow(f.host.window())) {
+                report.check("X02-setup", false, "Fixture window did not acquire keyboard focus");
+                continue;
+            }
             auto& h = f.form.handles;
             f.host.forceScale(scale); f.host.clientSize(size.first, size.second); f.settle();
             std::string sample = std::string(alternate ? "alternate" : "shipped") + " " + std::to_string(size.first) + "x" +
@@ -3158,7 +3647,7 @@ void x04NormalMatrix(const Appearance& appearance, Report& report) {
                 }
                 if (!semantic->visible && semantic->kind == ComponentKind::label && semantic->value.empty()) {
                     compared = compared && (semantic->target.empty() ? !visibleOwnerInk :
-                        semantic->labelKind == LabelKind::error && state.describe(semantic->target)->error.empty());
+                        semantic->labelKind == LabelKind::error && state.describe(semantic->target).value().error.empty());
                 } else {
                     compared = compared && item && semantic->visible;
                     for (const auto& expected : x04::normalText(*semantic)) compared = compared && ink.find(expected) != std::u16string::npos;
@@ -3186,6 +3675,10 @@ void x04DisabledMatrix(const Appearance& appearance, Report& report) {
     for (bool alternate : {false, true}) for (auto size : {std::pair{960, 720}, std::pair{640, 480}})
         for (float scale : {1.f, 1.5f}) {
             Fixture f(appearance, true, alternate);
+            if (!focusFixtureWindow(f.host.window())) {
+                report.check("X04-setup", false, "Fixture window did not acquire keyboard focus");
+                continue;
+            }
             f.x04Size(size.first, size.second, scale); f.host.observePaint(true);
             auto reveal = [&](const std::string& id) {
                 f.host.layout(int(size.first * scale), int(size.second * scale), scale, f.form.scroll, id); f.host.paint();
@@ -3332,7 +3825,7 @@ void x04GroupConflictMatrix(const Appearance& appearance, Report& report) {
                 bool actionPainted = test::requireValue(action).visible && std::any_of(f.host.paintObservations().begin(), f.host.paintObservations().end(),
                     [&](const auto& draw) { return draw.owner == test::requireValue(action).id && draw.visible &&
                         draw.type == detail::PaintObservation::Type::text && draw.text.find(test::requireValue(action).name) != std::u16string::npos; });
-                bool restored = bool(latest.invoke()) && !x04::describe(entry.handle)->sourceConflict && bool(f.form.handles.reset.invoke()) && x04::baselineContext(f.form);
+                bool restored = bool(latest.invoke()) && !x04::describe(entry.handle).value().sourceConflict && bool(f.form.handles.reset.invoke()) && x04::baselineContext(f.form);
                 std::string sample = std::string(alternate ? "alternate" : "shipped") + " " +
                     std::to_string(size.first) + "x" + std::to_string(size.second) + " " +
                     std::to_string(int(scale * 100)) + "% " + semantic->id;
@@ -3672,7 +4165,7 @@ struct Live {
         return n;
     }
     std::string state() {
-        const auto* s = detail::access(form.ui).edit(ids.name);
+        const auto s = detail::access(form.ui).editSnapshot(ids.name);
         return "draft='" + narrow(s->text) + "' composing=" + (s->composing ? "1" : "0") + " preedit='" + narrow(s->preedit) +
                "' focus=" + detail::access(form.ui).focused() + " history=" + std::to_string(history()) + " applies=" + std::to_string(form.applies());
     }
@@ -3683,9 +4176,9 @@ struct Live {
         return out;
     }
     void clearComposition() {
-        for (int i = 0; i < 3 && detail::access(form.ui).edit(ids.name)->composing; ++i) tap(VK_ESCAPE);
+        for (int i = 0; i < 3 && detail::access(form.ui).editSnapshot(ids.name)->composing; ++i) tap(VK_ESCAPE);
         wait(150);
-        if (detail::access(form.ui).edit(ids.name)->composing) throw Blocked("a composition survived three Escape presses");
+        if (detail::access(form.ui).editSnapshot(ids.name)->composing) throw Blocked("a composition survived three Escape presses");
     }
     void startInName() {
         clearComposition();
@@ -3716,7 +4209,7 @@ int runUiaIme(const std::filesystem::path& folder, const std::wstring& appearanc
             ImmSetConversionStatus(imc, conversion | IME_CMODE_NATIVE, sentence); ImmReleaseContext(live.host.window(), imc);
         }
         live.type("JI3");
-        const auto* edit = detail::access(live.form.ui).edit(live.ids.name);
+        auto edit = detail::access(live.form.ui).editSnapshot(live.ids.name);
         if (!edit || !edit->composing || edit->preedit.empty()) throw Blocked("Bopomofo composition did not start");
         const auto committed = edit->text; const auto preedit = edit->preedit;
         wchar_t module[MAX_PATH]{}; GetModuleFileNameW(nullptr, module, MAX_PATH);
@@ -3730,7 +4223,7 @@ int runUiaIme(const std::filesystem::path& folder, const std::wstring& appearanc
         if (WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT) { TerminateProcess(process.hProcess, 1); WaitForSingleObject(process.hProcess, 5000); }
         else GetExitCodeProcess(process.hProcess, &code);
         CloseHandle(process.hProcess); live.wait(100);
-        edit = detail::access(live.form.ui).edit(live.ids.name);
+        edit = detail::access(live.form.ui).editSnapshot(live.ids.name);
         bool intact = edit && edit->composing && edit->preedit == preedit && edit->text == committed;
         report.check("UIA21", code == 0 && intact, "UIA SetValue rejected; committed Value unchanged; Bopomofo preedit intact; client exit=" + std::to_string(code));
         live.clearComposition();
@@ -3782,12 +4275,13 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         }
 
         live.type("JI3");
-        auto* session = detail::access(ui).edit(ids.name);
-        bool composing = session->composing && session->text == u"測試使用者" && !session->preedit.empty();
+        auto edit = [&] { return detail::access(ui).editSnapshot(ids.name).value(); };
+        const auto started = edit();
+        bool composing = started.composing && started.text == u"測試使用者" && !started.preedit.empty();
         record("F02-compose", composing, "ㄨㄛˇ updates the preedit only; committed text unchanged");
         live.tap(VK_RETURN);
         live.wait(200);
-        record("F02-confirm", detail::access(ui).text(ids.name) == u"測試使用者我" && !session->composing && live.history() == 1 && live.form.applies() == 0,
+        record("F02-confirm", detail::access(ui).text(ids.name) == u"測試使用者我" && !edit().composing && live.history() == 1 && live.form.applies() == 0,
                "Enter confirms one character once, one history entry, no apply");
         live.tap(VK_RETURN);
         record("F02-enter-after", live.form.applies() == 0 && detail::access(ui).text(ids.name) == u"測試使用者我", "A second Enter does not apply");
@@ -3797,8 +4291,8 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         live.type("JI3");
         live.tap(VK_ESCAPE);
         live.wait(200);
-        if (session->composing) { live.tap(VK_ESCAPE); live.wait(200); }
-        bool redoKept = !session->composing && detail::access(ui).text(ids.name) == u"測試使用者" && ([](const auto& s) { return std::find(s.verbs.begin(), s.verbs.end(), Verb::redo) != s.verbs.end(); })(*detail::access(live.form.ui).describe(ids.name));
+        if (edit().composing) { live.tap(VK_ESCAPE); live.wait(200); }
+        bool redoKept = !edit().composing && detail::access(ui).text(ids.name) == u"測試使用者" && ([](const auto& s) { return std::find(s.verbs.begin(), s.verbs.end(), Verb::redo) != s.verbs.end(); })(*detail::access(live.form.ui).describe(ids.name));
         record("E01-cancel", redoKept, "Escape cancels the composition; committed text and the redo position survive");
 
         // Switch pages through the real tab during an active Microsoft Bopomofo composition.
@@ -3811,8 +4305,8 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         const auto targetTab = tabPlacement->options[1];
         live.clickPoint({targetTab.x + targetTab.w / 2, targetTab.y + targetTab.h / 2});
         auto pageAfter = test::requireValue(live.form.handles.tabs.active()).id;
-        bool switched = test::requireValue(live.form.handles.tabs.active()) == OptionValue{"v02"} && !session->composing &&
-            session->text == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && test::requireValue(live.form.handles.tabs.describe()).focused && live.form.applies() == 0;
+        bool switched = test::requireValue(live.form.handles.tabs.active()) == OptionValue{"v02"} && !edit().composing &&
+            edit().text == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && test::requireValue(live.form.handles.tabs.describe()).focused && live.form.applies() == 0;
         live.form.handles.tabs.activate({"v01"});
         live.wait(100);
         record("E01-page-switch", switched && live.history() == 1,
@@ -3825,7 +4319,7 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         live.host.paint();
         live.form.handles.dialog.open(live.form.handles.name);
         bool opened = test::requireValue(live.form.handles.dialog.isOpen()) && test::requireValue(live.form.handles.dialogCancel.describe()).focused &&
-            !session->composing && session->text == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" &&
+            !edit().composing && edit().text == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" &&
             live.form.progress() == 50 && live.form.dialogConfirmations() == 0;
         if (test::requireValue(live.form.handles.dialog.isOpen())) live.form.handles.dialogCancel.invoke();
         record("E01-dialog-open", opened && live.history() == 1 && test::requireValue(live.form.handles.name.describe()).focused,
@@ -3846,14 +4340,14 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         live.wait(200);
         bool untouched = detail::access(ui).text(ids.name) == u"測試使用者" && live.history() == 0;
         record("E01-shortcut-while-composing", untouched, "Ctrl+Z during composition goes to the IME and leaves committed history alone");
-        if (session->composing) { live.tap(VK_ESCAPE); live.wait(150); }
-        if (session->composing) { live.tap(VK_ESCAPE); live.wait(150); }
+        if (edit().composing) { live.tap(VK_ESCAPE); live.wait(150); }
+        if (edit().composing) { live.tap(VK_ESCAPE); live.wait(150); }
 
         live.startInName();
         live.type("JI3");
         live.tap(VK_TAB);
         live.wait(300);
-        record("E01-tab", session->composing && detail::access(ui).focused() == ids.name && detail::access(ui).text(ids.name) == u"測試使用者" && live.form.applies() == 0,
+        record("E01-tab", edit().composing && detail::access(ui).focused() == ids.name && detail::access(ui).text(ids.name) == u"測試使用者" && live.form.applies() == 0,
                "Tab during composition is consumed by the IME: preedit kept, focus stays, nothing committed or applied");
         live.clearComposition();
         record("E01-tab-then-escape", detail::access(ui).text(ids.name) == u"測試使用者" && live.history() == 0, "Escape then discards that preedit cleanly");
@@ -3862,7 +4356,7 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         live.type("JI3");
         auto before = live.state();
         live.click(ids.longText);
-        record("E01-pointer", !session->composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && detail::access(ui).focused() == ids.longText && live.form.applies() == 0,
+        record("E01-pointer", !edit().composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && detail::access(ui).focused() == ids.longText && live.form.applies() == 0,
                "Clicking another component commits the preedit once, then focus moves; before: " + before);
 
         live.startInName();
@@ -3871,18 +4365,18 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         SetForegroundWindow(live.helper);
         live.wait(500);
         auto away = live.state();
-        report.check("E01-window-deactivate", !session->composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && live.form.applies() == 0,
+        report.check("E01-window-deactivate", !edit().composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && live.form.applies() == 0,
                      "The IME commits on native deactivation, once; before: " + before + " => " + away);
         events << "E01-window-deactivate\t" << live.events() << '\n';
         live.foreground(live.host.window());
-        record("E01-window-return", !session->composing && detail::access(ui).focused() == ids.name && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1,
+        record("E01-window-return", !edit().composing && detail::access(ui).focused() == ids.name && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1,
                "Back in the window: focus kept on the name, nothing composing, the commit kept");
 
         live.startInName();
         live.type("JI3");
         before = live.state();
         live.click(ids.name, -100);
-        record("E01-pointer-same-field", !session->composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && detail::access(ui).focused() == ids.name && live.form.applies() == 0,
+        record("E01-pointer-same-field", !edit().composing && detail::access(ui).text(ids.name) == u"測試使用者我" && live.history() == 1 && detail::access(ui).focused() == ids.name && live.form.applies() == 0,
                "Clicking inside the composing field commits once, then places the caret; before: " + before);
 
         live.progress = &events;
@@ -3928,13 +4422,14 @@ bool imeSession(const Appearance& appearance, Report& report, std::ofstream& eve
         if (!profiles.chinese()) throw Blocked("Microsoft Bopomofo could not be reactivated for close");
         live.startInName();
         live.type("JI3");
-        bool closeStarted = session->composing && !session->preedit.empty();
+        const auto beforeClose = edit();
+        bool closeStarted = beforeClose.composing && !beforeClose.preedit.empty();
         auto closeBefore = live.state();
         PostMessageW(live.host.window(), WM_CLOSE, 0, 0);
         int runResult = live.host.run();
         events << "E01-close-before-destroy\t" << live.events() << '\n';
         live.owner.reset();
-        bool closeOk = closeStarted && runResult == 0 && !session->composing &&
+        bool closeOk = closeStarted && runResult == 0 && !edit().composing &&
                         detail::access(ui).text(ids.name) == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && live.history() == 1 && live.form.applies() == 0;
         report.check("E01-close", closeOk,
                      "WM_CLOSE exits the real host loop and destroys its window; before: " + closeBefore +
@@ -4035,7 +4530,7 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
             before = dpiMessages;
             second = move(monitors[1]);
         }
-        auto* session = detail::access(ui).edit(ids.name);
+        auto session = detail::access(ui).editSnapshot(ids.name);
         auto* field = live.host.frame().find(live.form.handles.name);
         bool state = field && session && session->text == u"測試使用者" && session->selection.anchor == 1 &&
                      session->selection.caret == 3 && detail::access(ui).focused() == ids.name && GetFocus() == live.host.window();
@@ -4046,7 +4541,8 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
         bool hit = hitItem && hitItem->id == ids.name;
         unsigned expectedCaret = hit ? live.host.frame().textOffset(live.form.handles.name, hitX) : 0;
         if (hit) live.clickPoint({hitX, hitY});
-        bool pointer = hit && session->selection.anchor == expectedCaret && session->selection.caret == expectedCaret;
+        session = detail::access(ui).editSnapshot(ids.name);
+        bool pointer = hit && session && session->selection.anchor == expectedCaret && session->selection.caret == expectedCaret;
         report.check("D01-selection-forward", first != second && dpiMessages > before && state && hit && pointer,
                      narrow(std::wstring(monitors[0].szDevice)) + " " + std::to_string(first) + " -> " +
                      narrow(std::wstring(monitors[1].szDevice)) + " " + std::to_string(second) +
@@ -4059,7 +4555,8 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
         UINT selectionReturn = move(monitors[0]);
         auto atlasAfterReturn = live.host.atlasClears();
         field = live.host.frame().find(live.form.handles.name);
-        bool selectionBack = field && session->text == u"\u6e2c\u8a66\u4f7f\u7528\u8005" &&
+        session = detail::access(ui).editSnapshot(ids.name);
+        bool selectionBack = field && session && session->text == u"\u6e2c\u8a66\u4f7f\u7528\u8005" &&
                               session->selection.anchor == 1 && session->selection.caret == 3 &&
                               detail::access(ui).focused() == ids.name && GetFocus() == live.host.window();
         hitX = field ? field->bounds.x + field->textField.editor.x + field->textField.editor.w / 2 : 0;
@@ -4068,7 +4565,8 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
         hit = hitItem && hitItem->id == ids.name;
         expectedCaret = hit ? live.host.frame().textOffset(live.form.handles.name, hitX) : 0;
         if (hit) live.clickPoint({hitX, hitY});
-        pointer = hit && session->selection.anchor == expectedCaret && session->selection.caret == expectedCaret;
+        session = detail::access(ui).editSnapshot(ids.name);
+        pointer = hit && session && session->selection.anchor == expectedCaret && session->selection.caret == expectedCaret;
         report.check("D01-selection-return", selectionReturn == first && dpiMessages > before && selectionBack && hit && pointer,
                      "Return: selection/focus=" + std::to_string(selectionBack) + "; physical click caret=" + std::to_string(pointer));
         // GA05 uses the actual 100% -> 150% leg, irrespective of monitor ordering.
@@ -4093,7 +4591,8 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
             ImmReleaseContext(live.host.window(), imc);
         }
         live.type("JI3");
-        bool composingBefore = session->composing && !session->preedit.empty();
+        session = detail::access(ui).editSnapshot(ids.name);
+        bool composingBefore = session && session->composing && !session->preedit.empty();
         auto checkCompositionMove = [&](const MONITORINFOEXW& monitor, UINT expectedDpi, const char* caseName) {
             int prior = dpiMessages;
             UINT actual = move(monitor);
@@ -4101,19 +4600,20 @@ bool dpiSession(const Appearance& appearance, Report& report, bool presentation 
             IMECHARPOSITION position{}; position.dwSize = sizeof(position);
             bool query = SendMessageW(live.host.window(), WM_IME_REQUEST, IMR_QUERYCHARPOSITION,
                                       reinterpret_cast<LPARAM>(&position)) != 0;
-            POINT caret{field ? field->caretX(session->begin()) : 0,
+            session = detail::access(ui).editSnapshot(ids.name);
+            POINT caret{field && session ? field->caretX(session->begin()) : 0,
                         field ? field->bounds.y + field->textField.editor.y : 0};
             ClientToScreen(live.host.window(), &caret);
             CANDIDATEFORM candidate{}; bool candidateOk = false;
             if (auto imc = ImmGetContext(live.host.window())) {
                 candidate.dwIndex = 0;
-                candidateOk = ImmGetCandidateWindow(imc, 0, &candidate) && field &&
+                candidateOk = ImmGetCandidateWindow(imc, 0, &candidate) && field && session &&
                                candidate.ptCurrentPos.x == field->caretX(session->visibleCaret()) &&
                                candidate.ptCurrentPos.y == field->bounds.y + field->textField.editor.y + field->textField.editor.h;
                 ImmReleaseContext(live.host.window(), imc);
             }
             bool caretOk = query && position.pt.x == caret.x && position.pt.y == caret.y;
-            bool composition = composingBefore && session->composing && detail::access(ui).focused() == ids.name;
+            bool composition = composingBefore && session && session->composing && detail::access(ui).focused() == ids.name;
             report.check(caseName, actual == expectedDpi && dpiMessages > prior && composition && caretOk && candidateOk,
                          "WM_DPICHANGED=" + std::to_string(dpiMessages - prior) + "; composition=" + std::to_string(composition) +
                          "; IMR caret=" + std::to_string(caretOk) + "; candidate placement request=" + std::to_string(candidateOk));
@@ -4344,13 +4844,25 @@ int runX04Clipped(const std::filesystem::path& folder) {
 
 // The same AC08 scenario with fresh windows, without the unrelated layout matrix.
 int runClipboard(const std::filesystem::path& folder, int repeat) {
+    char identity[192]{};
+    const auto length = GetEnvironmentVariableA("ISODUO_CLIPBOARD_TRIAL", identity, sizeof(identity));
+    const bool trial = length != 0;
+    if (trial) {
+        char runner[32]{};
+        const auto size = GetEnvironmentVariableA("RUNNER_ENVIRONMENT", runner, sizeof(runner));
+        if (length >= sizeof(identity) || repeat != 100 || size >= sizeof(runner) || std::string_view(runner) != "github-hosted")
+            throw std::runtime_error("Clipboard trial requires an isolated hosted runner");
+    }
     std::filesystem::create_directories(folder);
     Report report(folder / "clipboard.tsv");
     for (int i = 0; i < repeat; ++i) {
         for (const auto* appearance : {&webAppearance(), &materialAppearance()}) {
             report.appearance = (appearance == &webAppearance() ? "web-" : "material-") + std::to_string(i + 1);
-            pointerSelectionAndClipboard(*appearance, report);
-            clipboardContention(*appearance, report);
+            if (trial) report.appearance = std::string(identity) + "/" + report.appearance;
+            pointerSelectionAndClipboard(*appearance, report, trial);
+            if (trial && report.failures) return 1;
+            clipboardContention(*appearance, report, trial);
+            if (trial && report.failures) return 1;
         }
     }
     std::cout << report.checks << " native clipboard checks, " << report.failures << " failures\n";
@@ -4460,7 +4972,7 @@ void checkUserFonts(Report& report) {
                     PresentationSettings settings;
                     settings.fontFamily = family;
                     const auto resolved = test::requireValue(catalog.resolve(settings));
-                    report.check("PR03", catalog.contains(family) && resolved.requestedAvailable && resolved.primary == family,
+                    report.check("PR03", test::primaryFamily(family, catalog.contains(family), resolved),
                                  narrow(family) + " | " + narrow(path.native()));
                 }
             } catch (const std::exception& error) {
@@ -4488,7 +5000,7 @@ int runPresentationIdle(const std::filesystem::path& folder) {
             auto settings = live.form.ui.presentation(); settings.fontFamily = u"Microsoft JhengHei";
             if (!live.form.ui.setPresentation(settings)) throw Blocked("initial font setting rejected");
             live.startInName(); live.type("JI3");
-            auto* session = detail::access(live.form.ui).edit(live.ids.name);
+            auto session = detail::access(live.form.ui).editSnapshot(live.ids.name);
             bool composing = session && session->composing && !session->preedit.empty();
             if (!composing) throw Blocked("Microsoft Bopomofo did not start composition");
             bool positions = composing;
@@ -4501,17 +5013,19 @@ int runPresentationIdle(const std::filesystem::path& folder) {
                 auto* field = live.host.frame().find(live.form.handles.name);
                 IMECHARPOSITION position{}; position.dwSize = sizeof(position);
                 bool query = SendMessageW(live.host.window(), WM_IME_REQUEST, IMR_QUERYCHARPOSITION, reinterpret_cast<LPARAM>(&position)) != 0;
-                POINT caret{field ? field->caretX(session->begin()) : 0, field ? field->bounds.y + field->textField.editor.y : 0};
+                session = detail::access(live.form.ui).editSnapshot(live.ids.name);
+                POINT caret{field && session ? field->caretX(session->begin()) : 0, field ? field->bounds.y + field->textField.editor.y : 0};
                 ClientToScreen(live.host.window(), &caret);
                 CANDIDATEFORM candidate{}; bool candidateOk = false;
                 if (auto imc = ImmGetContext(live.host.window())) {
                     candidate.dwIndex = 0;
-                    candidateOk = ImmGetCandidateWindow(imc, 0, &candidate) && field && candidate.ptCurrentPos.x == field->caretX(session->visibleCaret()) && candidate.ptCurrentPos.y == field->bounds.y + field->textField.editor.y + field->textField.editor.h;
+                    candidateOk = ImmGetCandidateWindow(imc, 0, &candidate) && field && session && candidate.ptCurrentPos.x == field->caretX(session->visibleCaret()) && candidate.ptCurrentPos.y == field->bounds.y + field->textField.editor.y + field->textField.editor.h;
                     ImmReleaseContext(live.host.window(), imc);
                 }
-                positions &= session->composing && query && position.pt.x == caret.x && position.pt.y == caret.y && candidateOk;
+                positions &= session && session->composing && query && position.pt.x == caret.x && position.pt.y == caret.y && candidateOk;
             }
             live.tap(VK_RETURN); live.wait(250);
+            session = detail::access(live.form.ui).editSnapshot(live.ids.name);
             bool committed = session && !session->composing && session->text == u"\u6e2c\u8a66\u4f7f\u7528\u8005\u6211" && live.history() == 1;
             report.check("PR01", composing && positions && committed, profiles.active() + "; IMTCTIP " + fileVersion(LR"(C:\Windows\System32\IME\IMETC\IMTCTIP.DLL)") + "; candidates and caret=" + std::to_string(positions) + "; single commit and undo=" + std::to_string(committed));
         } catch (const Blocked& error) { report.check("PR01", false, error.what()); }
@@ -4577,6 +5091,7 @@ int trialScreenshots(const std::filesystem::path& folder, Report* report) {
             settings.density = compact ? Density::compact : Density::standard;
             settings.textSize = size;
             if (!f.form.ui.setPresentation(settings) || !f.form.handles.tabs.activate({"v01"})) return 1;
+            if (f.form.ui.presentation() != settings) return 1;
             f.form.scroll.offset = 0;
             auto file = name + "-" + (dark ? "dark" : "light") + "-" + (compact ? "compact" : "standard") + "-" + std::to_string(size) + ".bmp";
             f.host.render(960, 720, 1.f, folder / file);
@@ -4817,10 +5332,12 @@ LONG WINAPI reportCrash(EXCEPTION_POINTERS* info) {
 int wmain(int argc, wchar_t** argv) {
     std::cout << std::unitbuf;
     SetUnhandledExceptionFilter(reportCrash);
+    bool trial = false;
     try {
         std::filesystem::path evidence = "host-evidence";
         bool drawingFramesOnly = false;
-        bool drawingRecoveryOnly = false, drawingPixels = false, dl01Only = false, trial = false, matrix = false, presentation = false, backendCheck = false, r06Only = false, ddOnly = false, contextMenuOnly = false, animationOnly = false;
+        std::wstring splitFrame;
+        bool drawingRecoveryOnly = false, drawingPixels = false, dl01Only = false, matrix = false, presentation = false, backendCheck = false, r06Only = false, ddOnly = false, contextMenuOnly = false, animationOnly = false;
         bool multilineOnly = false, verticalOnly = false, richtextOnly = false, wordSelectOnly = false, justifyOnly = false;
                 bool uiaIme = false, demoComparison = false, demoPerf = false, demoPerfFont = false;
         bool ime = false, clipboardOnly = false, dpi = false, x02Only = false, x04Only = false, x04ClippedOnly = false, x04ExecutingOnly = false, x04DisabledOnly = false, x04SelectionOnly = false, hoverOnly = false, focusOnly = false;
@@ -4841,6 +5358,7 @@ int wmain(int argc, wchar_t** argv) {
             else if (arg == L"--perf-duration-ms" && i+1<argc) perfDuration=std::stoi(argv[++i]);
             else if (arg == L"--evidence" && i + 1 < argc) evidence = argv[++i];
             else if (arg == L"--drawing-frames") drawingFramesOnly = true;
+            else if (arg == L"--split-frame" && i+1<argc) splitFrame = argv[++i];
             else if (arg == L"--drawing-recovery") drawingRecoveryOnly = true;
             else if (arg == L"--drawing-area") drawingPixels = true;
             else if (arg == L"--dl01-only" || arg == L"--render-compare") dl01Only = true;
@@ -4976,6 +5494,20 @@ int wmain(int argc, wchar_t** argv) {
         if (perf==L"idle-after-animation") return runDemoPerf(evidence,perf,perfAppearance,perfLarge,perfDelay,perfDuration,false,"perf.tsv");
         if (!perf.empty()) return runPerf(evidence,perf,perfAppearance,perfLarge,perfDelay,perfDuration);
         if (drawingFramesOnly) return drawingFrames();
+        if (!splitFrame.empty()) {
+            if (splitFrame == L"delayed_paint") delayedPaint();
+            else if (splitFrame == L"nested_paint") nestedPaint();
+            else if (splitFrame == L"paint_first") paintFirst();
+            else if (splitFrame == L"timer_frame_stop") frameStop(false);
+            else if (splitFrame == L"paint_frame_stop") frameStop(true);
+            else if (splitFrame == L"independent_frames") independentFrames();
+            else if (splitFrame == L"restore_from_hide" || splitFrame == L"restore_from_minimize" ||
+                     splitFrame == L"restore_from_occlusion") restoredPaint(splitFrame);
+            else if (splitFrame == L"overdue_continuation") redrawWithContinuation(false);
+            else if (splitFrame == L"canceled_continuation") redrawWithContinuation(true);
+            else throw std::runtime_error("Unknown split frame case");
+            return 0;
+        }
         if (drawingRecoveryOnly) return drawingRecovery();
         if (drawingPixels) return drawingAreaPixels() || drawingTextPixels();
         if (dl01Only) { std::filesystem::create_directories(evidence); Report report(evidence / "dl01.tsv"); std::ofstream gpuTsv(evidence/"render-compare.tsv"); gpuTsv << "scenario\tappearance\tsize\tscale\trenderer\twindows_build\tconfiguration\tdifferent_fraction\tmaximum_difference\trole_mask\tfailed_role_mask\tregion_results\tregions_ok\tstatus\n"; for (const auto* appearance : {&webAppearance(), &materialAppearance()}) { report.appearance = appearance == &webAppearance() ? "web" : "material"; drawListInitial(*appearance, report, &gpuTsv, evidence); gpuDrawListSmoke(*appearance, report, evidence); if (Fixture::renderBackend==RenderBackendKind::vulkan) atlasNative(*appearance,report); } gpuTsv.flush(); bool written=bool(gpuTsv); gpuTsv.close(); std::ifstream verify(evidence/"render-compare.tsv"); std::string line; int lines=0; bool header=false; while(std::getline(verify,line)){ if(lines==0)header=line.find("scenario\tappearance\tsize\tscale\trenderer\twindows_build\tconfiguration\tdifferent_fraction\tmaximum_difference\trole_mask\tfailed_role_mask\tregion_results\tregions_ok\tstatus")!=std::string::npos; ++lines; } report.check("GC05-tsv", written && header && lines==41, "complete comparison table has 40 rows and required columns"); return report.failures ? 1 : 0; }
@@ -4983,7 +5515,7 @@ int wmain(int argc, wchar_t** argv) {
             throw std::runtime_error("Invalid verification options");
         return ime ? runIme(evidence) : hoverOnly ? runHover(evidence) : focusOnly ? runFocus(evidence) : dpi ? runDpi(evidence) : clipboardOnly ? runClipboard(evidence, repeat) : x02Only ? runX02(evidence) : x04Only ? runX04(evidence) : x04ClippedOnly ? runX04Clipped(evidence) : x04ExecutingOnly ? runX04Executing(evidence) : x04DisabledOnly ? runX04Disabled(evidence) : x04SelectionOnly ? runX04Selection(evidence) : run(evidence);
     } catch (const detail::StartupError& e) {
-        if (Fixture::renderBackend==RenderBackendKind::vulkan && (e.failure.kind==StartupFailureKind::renderBackendUnavailable ||
+        if ((trial || Fixture::renderBackend==RenderBackendKind::vulkan) && (e.failure.kind==StartupFailureKind::renderBackendUnavailable ||
             e.failure.kind==StartupFailureKind::contextVersion)) return 77;
         std::cerr << "Renderer startup failed\n"; return 1;
     } catch (const std::exception& e) {

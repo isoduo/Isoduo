@@ -12,10 +12,10 @@ workflows within that run. The optional UIA trial retains its own run.
 On main and tags use the default three required workflow names. When gathering
 timings, supply only the exact skipped job names confirmed by the event and
 plan in `PLANNED_SKIPS`. For example, a PR with no archive revision can omit
-`Release archives`. On push, the Core caller omits `Linux;Render;Release archives;Push verification`
-because Linux and Render have separate push runs and Core aggregates PR and manual runs only. Unlisted skips still prevent
-a successful measurement. This report measures the jobs supplied to it and
-does not authorize a merge or release.
+`Release archives`. An unexpected skip in a required job prevents success.
+Core's `Selection comparison` is advisory and needs no entry in `PLANNED_SKIPS`.
+This report measures the jobs supplied to it and does not authorize a merge
+or release.
 
 | Group | Work and prerequisites |
 | --- | --- |
@@ -67,6 +67,12 @@ UIA trial reports in its own workflow. Render's UIA coverage remains required.
 The summary shows proposed omissions alongside actual command outcomes.
 Existing CTest skip rules apply inside a command. No skipped command passes
 as a required result.
+
+The plan lists each advisory trial, so the verdict table shows it without
+requiring it. The default settings, demo interaction, pointer and Axe.Windows
+trials run in their own workflows and read "reported separately". Open those
+runs for the same revision. The PR04 gallery and PR03 font trials report from
+Render, so a missing, skipped, cancelled or stale result appears in the table.
 
 `package_cross_compiler` requires a Windows clang-cl package. The Linux Clang,
 Linux GCC and Windows MSVC Release core presets still register the test.
@@ -128,9 +134,23 @@ to measure older attempts. Reruns that execute only failed jobs report their
 own job usage. Add the separately measured prior attempts when comparing
 the full cost of a revision.
 
+For a push to `main` or a tag, check the Core jobs snapshot against
+[`core.yml`](../../.github/workflows/core.yml) at the measured revision.
+Linux and Render run separately. Core requests archives only on PRs and
+skips `verdict` on pushes. List only these four confirmed omissions.
+
+Actions can skip `verdict` before evaluating its name. Use its exact decoded
+`jobs[].name`, preserving line breaks and indentation as in this push example.
+If the snapshot shows the plain name, use `verdict_name="Push verification"`.
+
 ~~~sh
+verdict_name="github.event_name == 'workflow_dispatch' && 'Manual full verification' ||
+    github.event_name == 'push' && 'Push verification' ||
+    (github.event.action == 'labeled' && github.event.label.name != 'ci:full') && 'Ignored label' ||
+    'Verification verdict'"
 cmake "-DRUNS_FILE=$scratch/runs.json" "-DJOBS_DIR=$scratch" \
-  "-DREVISION=$revision" "-DEVENT=$event" "-DTRIGGERED_AT=$event_time" \
+  "-DREVISION=$revision" -DEVENT=push "-DTRIGGERED_AT=$event_time" \
+  "-DPLANNED_SKIPS=Linux;Render;Release archives;$verdict_name" \
   -DFINAL_TARGET_SECONDS=2700 -P cmake/ci/ReportFeedback.cmake
 ~~~
 
@@ -262,3 +282,75 @@ work. The tool intervals cover local restore or download and verification.
 Each interval reports seconds and runner minutes, excluding Actions cache
 transfer. Use the corresponding Actions step and whole-job durations for
 transport and overall cost. Do not add overlapping intervals to job usage.
+
+## LLVM core coverage
+
+The Linux LLVM core coverage job configures Clang Release with
+`ISODUO_LLVM_COVERAGE=ON` and `ISODUO_INSTALL=OFF`. It runs the existing
+`primary_core` cases in parallel and checks each case's profiles against its
+executable's build ID before merging. Each case has its own destination in a
+fresh run directory. The artifact includes the measured base and head, configuration,
+JUnit results, the Git diff, LCOV data and LLVM's line, function and branch
+totals. The product scope is tracked C and C++ sources and headers under
+`src/` and `include/isoduo/` that have LLVM source maps in that build.
+
+Changed-line coverage divides covered added or edited executable lines by all
+added or edited executable lines in the measured diff. Zero applicable lines
+produce `not_applicable`. A changed product file without an LLVM source map
+produces `unavailable`. A stale build, a failed or skipped required case, or a
+case with missing or foreign profile data fails collection in every stage. So
+does a diff without the expected `a/` and `b/` prefixes. The collector uses
+`git diff-tree`, so personal `diff.*` settings do not change its input.
+
+LLVM records no line data for comments, declarations or code that the
+preprocessor removed. In a measured file, the policy reads the source to tell
+them apart. A changed code line in an `#if`, `#else` or `#elif` branch is
+`unavailable` when no line of that branch, including nested branches, has a
+record. This covers Windows-only code in the Linux measurement and debug-only
+code such as `#ifndef NDEBUG` blocks in the Release measurement. Under
+`enforce`, a change to either fails until a configuration measures it. Comments,
+directives and code outside conditional branches without a record stay not
+applicable.
+
+The rule has two limits. A compiled branch that holds only declarations is also
+`unavailable`. An uninstantiated template outside a conditional branch has no
+record and counts as not applicable, so reviewers must check new templates.
+
+The repository variable `ISODUO_COVERAGE_STAGE` controls rollout.
+
+| Stage | Result |
+| --- | --- |
+| `baseline` (default) | Retain measurements so reviewers can establish the core baseline. |
+| `advisory` | Show the 90% verdict in review reports once baseline results have been reviewed. |
+| `enforce` | Require at least 90% on applicable changed executable lines. Unavailable changed-line evidence fails the gate. |
+
+### Hosted baseline
+
+The baseline comes from the `LLVM core coverage` job of a `Linux` run for a push
+to `main`. Its job summary and `summary.md` in the
+`llvm-core-coverage-<sha>-<attempt>` artifact give the product line, function and
+branch totals. The artifact also keeps `coverage.info` and `coverage.txt`.
+
+Artifacts expire, so publish the baseline by adding one row below in a pull
+request. The reviewer opens the linked run and checks that it succeeded on
+`main`, measured the named commit and configuration, and reports these totals.
+Do not record a local measurement. Set the variable to `advisory` only after
+the first row is merged. Add a row when the compiler, configuration or product
+scope changes.
+
+| Commit | Hosted run | Configuration | Lines | Functions | Branches |
+| --- | --- | --- | --- | --- | --- |
+
+No hosted baseline has been recorded yet.
+
+Switch stages after reviewing representative changes in the measured
+configuration. Review changes to desktop-specific sources with their platform
+checks and extend the measured configuration before enforcing on those files.
+
+## Package case results
+
+The package steps report through `RunCTestReport.cmake`, so each CTest case
+appears in the job summary and in a `package-reports-*` artifact. The installed
+testing consumers run inside `package_contract`. Their scenarios are listed as
+`headless-consumer: <case>` and `assertion-consumer: <case>`. Package steps do
+not retry a failed test.
