@@ -1,3 +1,18 @@
+# Write a count of half nanoseconds as nanoseconds.
+function(benchmark_half_nanoseconds halves result)
+  set(sign "")
+  if(halves LESS 0)
+    set(sign "-")
+    math(EXPR halves "-(${halves})")
+  endif()
+  math(EXPR whole "${halves} / 2")
+  math(EXPR odd "${halves} % 2")
+  if(odd)
+    string(APPEND whole ".5")
+  endif()
+  set(${result} "${sign}${whole}" PARENT_SCOPE)
+endfunction()
+
 # Compare integer nanoseconds per measured iteration. Report observed ranges
 # alongside the median delta. Timing classifications are advisory.
 function(compare_component_benchmark baseline_key candidate_key baseline candidate result)
@@ -23,17 +38,24 @@ function(compare_component_benchmark baseline_key candidate_key baseline candida
         list(GET ${group} ${last} ${group}_max)
         list(GET ${group} ${middle} lower_value)
         list(GET ${group} ${upper_middle} upper_value)
-        math(EXPR ${group}_median "(${lower_value} + ${upper_value}) / 2")
+        # Twice the median: the middle two of an even count can meet at half a nanosecond.
+        math(EXPR ${group}_median_halves "${lower_value} + ${upper_value}")
+        benchmark_half_nanoseconds(${${group}_median_halves} ${group}_median)
         math(EXPR ${group}_range "${${group}_max} - ${${group}_min}")
       endforeach()
-      math(EXPR delta "${candidate_median} - ${baseline_median}")
-      math(EXPR envelope "${baseline_range} + ${candidate_range}")
+      math(EXPR delta_halves "${candidate_median_halves} - ${baseline_median_halves}")
+      benchmark_half_nanoseconds(${delta_halves} delta)
+      math(EXPR envelope_halves "2 * (${baseline_range} + ${candidate_range})")
+      foreach(value IN ITEMS candidate_min baseline_range candidate_range)
+        math(EXPR ${value}_halves "2 * ${${value}}")
+      endforeach()
       set(summary "baseline ${baseline_median} ns [${baseline_min}, ${baseline_max}], candidate ${candidate_median} ns [${candidate_min}, ${candidate_max}], delta ${delta} ns")
       set(verdict stable)
-      if(candidate_min GREATER baseline_max AND delta GREATER envelope)
+      if(candidate_min GREATER baseline_max AND delta_halves GREATER envelope_halves)
         set(verdict regressed)
-      elseif(candidate_min GREATER baseline_median OR baseline_range GREATER baseline_median OR
-          candidate_range GREATER candidate_median)
+      elseif(candidate_min_halves GREATER baseline_median_halves OR
+          baseline_range_halves GREATER baseline_median_halves OR
+          candidate_range_halves GREATER candidate_median_halves)
         set(verdict noisy)
       endif()
     endif()
