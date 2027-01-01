@@ -3,6 +3,8 @@
 # scope is All, Linux, Desktop, WindowsDesktop, LinuxDesktop, Testing (ISODUO_BUILD_TESTING) or
 # WaylandSuspended (LinuxDesktop with wayland-protocols 1.32 or later).
 layout.measurement_does_not_publish_reopened_dropdown	All	Measurement does not publish an interrupted dropdown opening
+layout.a_page_at_its_top_stays_there_across_a_text_size_change	All	A page at its top stays there across a text size change
+layout.a_list_at_its_top_keeps_its_caption_across_a_text_size_change	All	A list at its top keeps its caption across a text size change
 pointer_routing.press_does_not_arm_a_replacement_list_item	All	press does not arm a replacement list item
 animation.disabling_during_a_slider_press_ends_the_drag	All	Disabling during a slider press ends the drag
 context_menu.captured_menu_command_keeps_its_popup	All	Captured menu command keeps its popup

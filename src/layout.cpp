@@ -721,7 +721,8 @@ struct Arranger {
         const auto targetId = !reveal.empty() ? Id(reveal) : (sizeChanged ? ui.focused() : Id{});
         const auto revealTarget = targetId.empty() ? placed.end() :
             std::find_if(placed.begin(), placed.end(), [&](const Placement& p) { return p.id == targetId && ui.live(p.component); });
-        if (sizeChanged && revealTarget == placed.end() && !state.anchorId.empty()) {
+        // At the top the anchor is only the first component below the padding or caption: the top itself stays in view.
+        if (sizeChanged && offset > 0 && revealTarget == placed.end() && !state.anchorId.empty()) {
             auto it = std::find_if(placed.begin(), placed.end(), [&](const Placement& p) { return p.id == state.anchorId && ui.live(p.component); });
             if (it != placed.end()) {
                 Rect target = it->bounds;
