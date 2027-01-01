@@ -46,8 +46,9 @@ record for people. The gate reads only the receipt.
 
 Five consecutive dispatches ran for
 `14880ccbfcd6c0145f6ccc1b3441ac9bdb3ffe37` on 2027-01-01. Every suite passed on
-the first attempt of its run, without a retry or a missing case. The last three
-columns are runner minutes.
+the first attempt of its run, without a retry or a missing case. The UIA
+preflight passed for both appearances in every run. The last three columns are
+runner minutes.
 
 | Run | Clipboard | UIA | `clipboard-stress` | `uia-stress` | Whole run |
 | --- | --- | --- | --- | --- | --- |
@@ -56,6 +57,21 @@ columns are runner minutes.
 | [53107082048](https://github.com/isoduo/Isoduo/actions/runs/53107082048) | 200 of 200 | 40 of 40 | 7.1 | 10.3 | 84.7 |
 | [53111164303](https://github.com/isoduo/Isoduo/actions/runs/53111164303) | 200 of 200 | 40 of 40 | 8.8 | 12.4 | 86.6 |
 | [53115362075](https://github.com/isoduo/Isoduo/actions/runs/53115362075) | 200 of 200 | 40 of 40 | 7.4 | 12.2 | 62.8 |
+
+The suites themselves take less time than their jobs, which also set up and
+build:
+
+| Run | Clipboard suite, seconds | UIA suite, seconds |
+| --- | --- | --- |
+| 53099732952 | 235 | 512 |
+| 53103938256 | 208 | 458 |
+| 53107082048 | 210 | 362 |
+| 53111164303 | 233 | 441 |
+| 53115362075 | 215 | 439 |
+| Average | 220 | 442 |
+
+The clipboard job prints its suite time in its log. The UIA time runs from the
+end of the printed plan to the suite's verdict and includes the preflight.
 
 The automatic draft of each run was deleted before the next dispatch, because
 an existing draft makes a dispatch ineligible.
