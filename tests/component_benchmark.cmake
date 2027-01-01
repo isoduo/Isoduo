@@ -54,8 +54,10 @@ endforeach()
 # CI restores a saved baseline only under an identical key. The revision is bound
 # inside each report, which names the source of the baseline in the comparison.
 cmake_host_system_information(RESULT cores QUERY NUMBER_OF_LOGICAL_CORES)
+include("${CMAKE_CURRENT_LIST_DIR}/component_benchmark_caches.cmake")
+benchmark_cache_topology("/sys/devices/system/cpu/cpu0/cache" caches)
 file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/component-benchmark-key-$<CONFIG>.txt" CONTENT
-  "benchmark-${commit}|${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}|$<CONFIG>|${signatures}|${machine_signature}|${cores}\n")
+  "benchmark-${commit}|${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}|$<CONFIG>|${signatures}|${machine_signature}|${cores}|${caches}\n")
 
 foreach(target isoduo_component_benchmark isoduo_component_benchmark_allocations)
   add_executable(${target} "${PROJECT_SOURCE_DIR}/tests/component_workloads.cpp")

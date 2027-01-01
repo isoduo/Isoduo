@@ -888,7 +888,8 @@ accepts a trusted directory of baseline screen reports through
 
 In CI, a successful push to `main` saves its screen reports in the Actions
 cache. Later Linux Clang core runs restore the newest entry with the same
-compiler, configuration, build flags, machine class, CPU model and core count.
+compiler, configuration, build flags, machine class, CPU model, core count and
+cache sizes.
 Pull requests only read it. The job summary and the artifact show each delta
 with the baseline's revision. A missing, evicted, incompatible or damaged
 baseline is reported as `no comparable baseline` and does not fail the build.
