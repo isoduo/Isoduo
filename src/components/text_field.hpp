@@ -146,18 +146,19 @@ template <> struct TypeModule<TextFieldHandle> {
             },
             [](ComponentWrite& c) -> Result {
                 RichText latest;
-                bool changes = false;
+                bool changes = c.hasError();
                 if (auto access = inspectText(c, "TextFieldHandle::resetToSource", [&](const TextFieldState& text) -> Result {
                         latest = text.latestValue();
-                        changes = text.composing() || !text.sourceMatches();
+                        changes = changes || text.composing() || !text.sourceMatches();
                         return {};
                     }); !access) return access;
                 if (auto access = c.replaceRich(std::move(latest)); !access) return access;
                 if (auto access = updateText(c, "TextFieldHandle::resetToSource", [](TextFieldState& text) {
                         text.rememberSource();
                     }); !access) return access;
+                auto cleared = c.setError(u"");
                 if (changes) c.invalidate();
-                return c.setError(u"");
+                return cleared;
             }};
     }
 

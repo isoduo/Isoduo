@@ -182,6 +182,7 @@ public:
     Result availableOption(const OptionValue& value) const;
     // A paged component validates a prospective member by handle. Only an eligible handle yields an ID.
     std::optional<Id> eligiblePageMember(const ComponentHandle& handle) const;
+    bool hasError() const;                      // this component shows an error
     bool pageHasError(std::size_t page) const;  // an error on a member of this component's page
     // The focus rests on a component this one holds in `page`.
     bool focusInPage(std::size_t page) const;

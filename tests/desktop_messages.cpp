@@ -361,8 +361,11 @@ void postedEditIsPresented() {
     check(bool(host.post([&] { check(bool(world.name.setValue(u"abcde")), "Set the text"); })), "Post the edit");
     check(settle() && frames > before && presentedLength == 5, "A frame with the new text is presented");
     const int after = frames;
-    check(bool(host.post([&] { check(bool(world.name.setValue(u"abcde")), "Set the same text"); })), "Post the same text");
-    check(settle() && frames == after, "The same text presents no frame");
+    // A failure inside posted work stops the UI, which would also present no frame.
+    bool accepted = false;
+    check(bool(host.post([&] { accepted = bool(world.name.setValue(u"abcde")); })), "Post the same text");
+    check(settle() && accepted && !world.ui.stopReason(), "The same text is accepted");
+    check(frames == after, "The same text presents no frame");
 }
 }
 

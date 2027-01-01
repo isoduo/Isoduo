@@ -913,6 +913,10 @@ void programmaticTextEditsRequestAFrame() {
               "Verb::setValue with the same text");
         check(asked(field.resetToSource()) == shows, "resetToSource");
         check(asked(field.resetToSource()) == showsNothingNew, "resetToSource without a draft");
+        check(bool(field.setError(u"Refused")), "Show an error without a draft");
+        frames = 0;
+        check(asked(field.resetToSource()) == shows && test::requireValue(field.describe()).error.empty(),
+              "resetToSource with only an error to clear");
         if (!rich) continue;
         const RichText styled{u"styled", {{.start = 0, .length = 6, .bold = true, .color = {}}}};
         StyleChange italic;
