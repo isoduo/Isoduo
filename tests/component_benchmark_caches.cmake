@@ -1,0 +1,17 @@
+# Describe the processor caches as Google Benchmark reports them on Linux. A saved report with other
+# caches is not comparable, so the baseline key needs them too. Empty where the system lists none.
+function(benchmark_cache_topology root result)
+  set(topology "")
+  file(GLOB entries LIST_DIRECTORIES TRUE "${root}/index*")
+  list(SORT entries COMPARE NATURAL)
+  foreach(entry IN LISTS entries)
+    foreach(field IN ITEMS level type size shared_cpu_map)
+      if(EXISTS "${entry}/${field}")
+        file(STRINGS "${entry}/${field}" value LIMIT_COUNT 1)
+        string(APPEND topology "${value}/")
+      endif()
+    endforeach()
+    string(APPEND topology "|")
+  endforeach()
+  set(${result} "${topology}" PARENT_SCOPE)
+endfunction()
