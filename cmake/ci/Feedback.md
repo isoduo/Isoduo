@@ -340,8 +340,7 @@ scope changes.
 
 | Commit | Hosted run | Configuration | Lines | Functions | Branches |
 | --- | --- | --- | --- | --- | --- |
-
-No hosted baseline has been recorded yet.
+| `14880ccbfcd6c0145f6ccc1b3441ac9bdb3ffe37` | [LLVM core coverage](https://github.com/isoduo/Isoduo/actions/runs/53096066535/job/164418227088) | Linux clang 18.1.3, Release, primary_core | 17997/18471 (97.4%) | 2890/3031 (95.3%) | 8275/10348 (79.9%) |
 
 Switch stages after reviewing representative changes in the measured
 configuration. Review changes to desktop-specific sources with their platform
