@@ -1,5 +1,19 @@
+# Count the processors in a Linux CPU mask such as `00000000,0000000f`.
+function(benchmark_mask_count mask result)
+  string(REGEX MATCHALL "[0-9a-f]" digits "${mask}")
+  set(count 0)
+  foreach(digit IN LISTS digits)
+    foreach(bit IN ITEMS 1 2 4 8)
+      math(EXPR set_bit "(0x${digit} & ${bit}) / ${bit}")
+      math(EXPR count "${count} + ${set_bit}")
+    endforeach()
+  endforeach()
+  set(${result} "${count}" PARENT_SCOPE)
+endfunction()
+
 # Describe the processor caches as Google Benchmark reports them on Linux. A saved report with other
-# caches is not comparable, so the baseline key needs them too. Empty where the system lists none.
+# caches is not comparable, so the baseline key needs them too. Like the report, count the processors
+# that share a cache: their numbers differ between equal machines. Empty where the system lists none.
 function(benchmark_cache_topology root result)
   set(topology "")
   file(GLOB entries LIST_DIRECTORIES TRUE "${root}/index*")
@@ -8,6 +22,9 @@ function(benchmark_cache_topology root result)
     foreach(field IN ITEMS level type size shared_cpu_map)
       if(EXISTS "${entry}/${field}")
         file(STRINGS "${entry}/${field}" value LIMIT_COUNT 1)
+        if(field STREQUAL "shared_cpu_map")
+          benchmark_mask_count("${value}" value)
+        endif()
         string(APPEND topology "${value}/")
       endif()
     endforeach()
