@@ -142,7 +142,9 @@ Result FieldConnection<Value, Handle, Write>::writeDraft(ComponentWrite& compone
     UiState& ui = UiState::foundationOf(component);
     UiState::OperationScope operation(&ui);
     if constexpr (std::is_same_v<Handle, TextFieldHandle>) {
-        return ui.submitField(component, false);
+        auto result = ui.submitField(component, false);
+        component.invalidate();  // after the write, so the repaint also finds what the application updated in it
+        return result;
     } else return ui.notify();
 }
 // Without a draft the field follows the source; a draft, or a write in progress, is kept. Answers whether the value this

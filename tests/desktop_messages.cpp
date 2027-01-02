@@ -2,7 +2,8 @@
 // What the Win32 host makes of native messages (#323). The messages are sent to a window that is never shown or brought
 // to the foreground, and the input method is a stand-in behind DesktopHost::compositionSource, so none has to be
 // installed or running. The assertions read what the framework received: the field's edit session, the open menu, the
-// button's command.
+// button's command. The one case about presented frames shows its window without activating it, since Windows paints no
+// hidden window.
 #include "desktop_host.hpp"
 #include "check.hpp"
 #include <windows.h>
@@ -327,6 +328,49 @@ void contextMenuAtAPointFocusesAndOpens() {
     check(detail::access(world.ui).menuOpen() && detail::access(world.ui).focused() == "name",
           "The field under the point is focused and its menu opens");
 }
+
+// An edit the application posts reaches the screen without any input (#254), and the window then stops painting.
+void postedEditIsPresented() {
+    World world;
+    auto& host = *world.host;
+    host.hiddenSource([] { return false; });
+    host.coveredSource([] { return false; });
+    int frames = 0;
+    unsigned presentedLength = 0;
+    host.onPresented = [&] {
+        ++frames;
+        presentedLength = detail::findPlacement(host.frame(), "name")->run.stops.back().first;
+    };
+    // Twice: the system replaces a process's first ShowWindow with what its parent asked for.
+    ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+    ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+    // Pumps until the window presented nothing for half a second, and answers whether it did within ten seconds.
+    const auto settle = [&] {
+        const auto end = GetTickCount64() + 10000;
+        auto quietSince = GetTickCount64();
+        for (int seen = frames; GetTickCount64() < end;) {
+            MsgWaitForMultipleObjectsEx(0, nullptr, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            host.pump();
+            if (std::exchange(seen, frames) != frames) quietSince = GetTickCount64();
+            else if (GetTickCount64() - quietSince > 500) return true;
+        }
+        return false;
+    };
+    check(settle() && frames > 0 && presentedLength == 2, "The window shows the first text and idles");
+    const int before = frames;
+    check(bool(host.post([&] { check(bool(world.name.setValue(u"abcde")), "Set the text"); })), "Post the edit");
+    check(settle() && frames > before && presentedLength == 5, "A frame with the new text is presented");
+    const int after = frames;
+    // A failure inside posted work stops the UI, which would also present no frame.
+    bool accepted = false;
+    check(bool(host.post([&] { accepted = bool(world.name.setValue(u"abcde")); })), "Post the same text");
+    check(settle() && accepted && !world.ui.stopReason(), "The same text is accepted");
+    check(frames == after, "The same text presents no frame");
+}
+}
+
+TEST(DesktopMessages, postedEditIsPresented) {
+    postedEditIsPresented();
 }
 
 // Legacy case: composition_starts_and_updates

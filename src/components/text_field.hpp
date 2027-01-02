@@ -33,6 +33,18 @@ template <> struct TypeModule<TextFieldHandle> {
             return {};
         });
     }
+    // A selection that moved is drawn again; one that stayed asks for nothing.
+    template<class Select>
+    static Result updateSelection(ComponentWrite& c, std::string_view site, Select select) {
+        bool moved = false;
+        if (auto access = updateText(c, site, [&](TextFieldState& text) {
+                const auto before = text.editing().selection;
+                select(text);
+                moved = text.editing().selection != before;
+            }); !access) return access;
+        if (moved) c.invalidate();
+        return {};
+    }
     // The name core's admission checks report a usage error under: empty, and so none, on the semantic channel.
     static std::string_view reportedAs(const UsageError& usage) {
         return usage.channel == CallChannel::typed ? usage.operation : std::string_view{};
@@ -134,15 +146,19 @@ template <> struct TypeModule<TextFieldHandle> {
             },
             [](ComponentWrite& c) -> Result {
                 RichText latest;
+                bool changes = c.hasError();
                 if (auto access = inspectText(c, "TextFieldHandle::resetToSource", [&](const TextFieldState& text) -> Result {
                         latest = text.latestValue();
+                        changes = changes || text.composing() || !text.sourceMatches();
                         return {};
                     }); !access) return access;
                 if (auto access = c.replaceRich(std::move(latest)); !access) return access;
                 if (auto access = updateText(c, "TextFieldHandle::resetToSource", [](TextFieldState& text) {
                         text.rememberSource();
                     }); !access) return access;
-                return c.setError(u"");
+                auto cleared = c.setError(u"");
+                if (changes) c.invalidate();
+                return cleared;
             }};
     }
 
@@ -164,11 +180,9 @@ template <> struct TypeModule<TextFieldHandle> {
                 return valid ? Result{} : usage(u"anchor and caret must be valid UTF-16 offsets");
             },
             [anchor, caret](ComponentWrite& c) -> Result {
-                return c.updateInstance("TextFieldHandle::select", [anchor, caret](ComponentWrite::Instance& instance) -> Result {
-                    auto& text = TextFieldState::at(instance);
+                return updateSelection(c, "TextFieldHandle::select", [anchor, caret](TextFieldState& text) {
                     text.select(anchor, caret);
                     text.endDrag();
-                    return {};
                 });
             }};
     }
@@ -424,7 +438,7 @@ template <> struct TypeModule<TextFieldHandle> {
                 return valid ? Result{} : usage(pastTheEnd);
             },
             [name, offset, unit, arm](ComponentWrite& c) -> Result {
-                return updateText(c, name, [&](TextFieldState& text) {
+                return updateSelection(c, name, [&](TextFieldState& text) {
                     const TextSpan span = unit == Unit::word ? text.wordAt(offset, c.dictionary()) : text.paragraphAt(offset);
                     text.selectUnit(unit, span, arm);
                 });

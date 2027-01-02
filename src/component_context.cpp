@@ -122,6 +122,11 @@ std::optional<Id> ComponentRead::eligiblePageMember(const ComponentHandle& handl
     if (!initialTabs && (!ui_.find(*member) || ui_.dialogMember(*member))) return std::nullopt;
     return member;
 }
+bool ComponentRead::hasError() const {
+    if (!hasInstance()) return false;
+    const auto shown = ui_.errors_.find(id());
+    return shown != ui_.errors_.end() && !shown->second.empty();
+}
 bool ComponentRead::pageHasError(std::size_t page) const {
     if (!hasInstance()) return false;
     for (const auto& [memberId, message] : ui_.errors_) {
