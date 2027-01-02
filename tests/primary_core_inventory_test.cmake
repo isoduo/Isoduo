@@ -42,6 +42,12 @@ check_inventory(script "Primary inventory must contain exactly the headless exec
 check_inventory(analysis "Static analysis must include identifier_naming" "${required}")
 string(REPLACE "PROCESSORS 4" "" overlapping "${analysis}")
 check_inventory(overlapping "identifier_naming must reserve 4 processors" "${required}${overlapping}")
+# Without the analysis tools, a program which only skips stands in for each check.
+set(skipped)
+foreach(name IN ITEMS identifier_naming empty_catch exception_escape cpp_diagnostics)
+  write_test(skipped "${name}" "${root}/isoduo_skip_identifier_naming" static-analysis)
+endforeach()
+check_inventory(skipped "" "${required}${skipped}")
 write_test(archive button_archive "${CMAKE_COMMAND}" project PROCESSORS 2)
 check_inventory(archive "button_archive must reserve 4 processors" "${required}${analysis}${archive}")
 write_test(benchmark component_benchmark_report "${CMAKE_COMMAND}" project)

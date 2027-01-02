@@ -200,8 +200,9 @@ checks determine merge eligibility.
 
 Linux Clang and GCC Release jobs use ccache for Isoduo C++ targets in the
 core and desktop presets, and so does the Linux Clang sanitizer job. The
-Linux Debug presets support the same local opt-in. Windows clang-cl and MSVC, source archive verification and standalone
-dependency builds retain their normal build paths.
+Linux Debug presets support the same local opt-in. Windows clang-cl and MSVC,
+source archive verification and standalone dependency builds retain their
+normal build paths.
 
 | Presets | ccache | sccache | Decision |
 | --- | --- | --- | --- |
@@ -226,8 +227,9 @@ repository variable `ISODUO_DISABLE_COMPILER_CACHE=true` before a new run
 to bypass both transport and compilation caching.
 
 Actions restores only compiler entries by runner platform, architecture,
-compiler family and Release configuration. A revision suffix lets newer
-builds save updated entries. Separate directories isolate target platform,
+compiler family and build, either Release core, Release desktop or the
+sanitizer configuration. A revision suffix lets newer builds save updated
+entries. Separate directories isolate target platform,
 compiler version, build type and desktop configuration. ccache checks compiler
 content, options and preprocessed input, including changed or newly shadowing
 headers. Failed cache launches retry through the original compiler. Compilation
