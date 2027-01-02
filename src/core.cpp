@@ -1197,11 +1197,11 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
             return callApplication(Stop{site}, std::array<bool*, 0>{}, [&] { return submit(batch.changes); });
         }();
         if (!answer || stopped()) return Result{Status::failed, {}};
-        // A result belongs to the source it was submitted from. A member pending removal is left to the admission
-        // checks below.
-        const auto sourceReplaced = [&](const ConfirmationMember& member) {
+        // A result belongs to the source it was submitted from, so neither a removed member nor one whose source was
+        // replaced takes anything from it.
+        const auto obsolete = [&](const ConfirmationMember& member) {
             const auto identity = identityOfMember(member);
-            if (!componentAdmission(identity)) return false;
+            if (!componentAdmission(identity)) return true;
             const auto& submitted = installations[static_cast<std::size_t>(&member - batch.members.data())];
             bool replaced = false;
             inspectOriginalInstance(identity, site, [&](const ComponentRead::Instance& instance, bool) -> Result {
@@ -1212,11 +1212,9 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
             });
             return replaced;
         };
-        batch.complete(*answer, sourceReplaced,
+        batch.complete(*answer, obsolete,
             [&](const ConfirmationMember& member, const ConfirmFieldChange& change) {
-                const auto identity = identityOfMember(member);
-                if (!componentAdmission(identity)) return;
-                ComponentWrite write(*this, *find(identity.id_));
+                ComponentWrite write(*this, *find(member.id));
                 if (write.updateInstance(site, [&](ComponentWrite::Instance& instance) -> Result {
                         std::visit([&](const auto& handle) {
                             detail::fieldAt<std::decay_t<decltype(handle)>>(instance).acceptDraft(change);
@@ -1225,8 +1223,7 @@ Result detail::UiState::connectConfirmation(ButtonHandle button, std::vector<Con
                     })) setError(member.id, u"");
             },
             [&](const ConfirmationMember& member, const std::u16string& message) {
-                const auto identity = identityOfMember(member);
-                if (componentAdmission(identity)) setError(identity.id_, message);
+                setError(member.id, message);
             },
             [&](const ConfirmationMember& member) { focusError(identityOfMember(member)); });
         auto notification = notify();

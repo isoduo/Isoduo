@@ -1599,6 +1599,79 @@ void crossPageConfirmationRevealsFirstErrorAndMarksOtherPages() {
           "Errors on the other page remain discoverable from its tab");
 }
 
+// A, B and C in group order, each on a page of its own; the button is on none of them. The submission removes the
+// fields in `removed` and refuses the batch, naming C, B and A in that order.
+struct RejectedPages {
+    std::unique_ptr<Ui> uiOwner = test::createUi();
+    Ui& ui = *uiOwner;
+    std::vector<TextFieldHandle> fields;
+    std::vector<std::size_t> removed;
+    std::vector<OptionValue> opened;
+    TabsHandle tabs;
+    ButtonHandle apply = test::requireValue(ui.addButton({.id = "apply"}));
+    int notifications = 0;
+
+    RejectedPages() {
+        std::vector<TabPage> pages{{{"home"}, u"Home", true, {}}};
+        for (const char* id : {"a", "b", "c"}) {
+            fields.push_back(test::requireValue(ui.addTextField({.id = id})));
+            check(bool(fields.back().connectSource({[] { return std::u16string(u"old"); }, test::ignoreNotifications})),
+                  "Connect a source");
+            pages.push_back({{id}, u"Page", true, {fields.back()}});
+        }
+        check(bool(ui.connectConfirmation(apply, {fields[0], fields[1], fields[2]}, [this](const auto&) {
+            for (const auto index : removed) check(bool(fields[index].remove()), "Remove a field during the submission");
+            return ConfirmationResult{{Status::invalidValue, u"Rejected"},
+                                      {{fields[2], u"C error"}, {fields[1], u"B error"}, {fields[0], u"A error"}}};
+        })), "Connect the group");
+        // A field on a closed page takes no edit, so the drafts come before the pages.
+        for (const auto& field : fields) check(bool(field.setValue(u"draft")), "Every field takes a draft");
+        tabs = test::requireValue(ui.addTabs({.id = "tabs"}, pages));
+        check(bool(tabs.onPageChange([this](OptionValue, OptionValue next) { opened.push_back(next); })) &&
+                  bool(ui.onChange([this] { ++notifications; })) && bool(apply.focus()),
+              "Observe the pages and the notifications, with the focus on the button");
+    }
+    void submit() {
+        const auto refused = apply.invoke();
+        check(refused.status == Status::invalidValue && refused.message == u"Rejected", "The button answers with the refusal");
+        check(notifications == 1, "The refusal notifies once");
+    }
+    ComponentSnapshot shown(std::size_t index) const { return test::requireValue(fields[index].describe()); }
+};
+
+void rejectionFocusesTheNextFieldWhenTheFirstWasRemoved() {
+    RejectedPages page;
+    page.removed = {0};
+    page.submit();
+    check(page.fields[0].describe().status == Status::notFound, "The first field is gone");
+    check(page.shown(1).focused && page.opened == std::vector<OptionValue>{{"b"}},
+          "The next field in group order takes the focus, and only its page opens");
+    check(page.shown(1).error == u"B error" && page.shown(2).error == u"C error", "The remaining fields show their own messages");
+    check(page.shown(1).value == u"draft" && page.shown(2).value == u"draft", "The remaining fields keep their drafts");
+
+    RejectedPages two;
+    two.removed = {1, 0};
+    two.submit();
+    check(two.shown(2).focused && two.opened == std::vector<OptionValue>{{"c"}}, "Every removed field is passed over");
+
+    RejectedPages live;
+    live.submit();
+    check(live.shown(0).focused && live.opened == std::vector<OptionValue>{{"a"}} && live.shown(0).error == u"A error",
+          "With every field present, the first one in group order takes the focus");
+}
+
+void rejectionOfOnlyRemovedFieldsMovesNothing() {
+    RejectedPages page;
+    page.removed = {0, 1, 2};
+    page.submit();
+    check(page.opened.empty() && test::requireValue(page.tabs.active()) == OptionValue{"home"} &&
+              test::requireValue(page.apply.describe()).focused,
+          "No page opens and the focus stays");
+    const auto replacement = test::requireValue(page.ui.addTextField({.id = "a"}));
+    const auto shown = test::requireValue(replacement.describe());
+    check(shown.error.empty() && !shown.focused, "A new field with the same identifier takes neither the error nor the focus");
+}
+
 void listSelectionUsesStableIdentity() {
     std::optional<OptionValue> selected;
     auto uiOwner = test::createUi(); auto& ui = *uiOwner;
@@ -2503,6 +2576,8 @@ TEST(components, changeCallbackClearingItself) { changeCallbackClearingItself();
 TEST(components, actionAndChangeCallbackKeepTheirState) { actionAndChangeCallbackKeepTheirState(); }
 TEST(components, tabsRespectModalAndDisabledPointerTargets) { tabsRespectModalAndDisabledPointerTargets(); }
 TEST(components, crossPageConfirmationRevealsFirstErrorAndMarksOtherPages) { crossPageConfirmationRevealsFirstErrorAndMarksOtherPages(); }
+TEST(components, rejectionFocusesTheNextFieldWhenTheFirstWasRemoved) { rejectionFocusesTheNextFieldWhenTheFirstWasRemoved(); }
+TEST(components, rejectionOfOnlyRemovedFieldsMovesNothing) { rejectionOfOnlyRemovedFieldsMovesNothing(); }
 TEST(components, tabsRequireExplicitActivationAndGuardHiddenPages) { tabsRequireExplicitActivationAndGuardHiddenPages(); }
 TEST(components, listSelectionUsesStableIdentity) { listSelectionUsesStableIdentity(); }
 TEST(components, listFocusAndKeyboardUseEnabledItems) { listFocusAndKeyboardUseEnabledItems(); }
