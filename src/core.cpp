@@ -1876,6 +1876,7 @@ Result detail::UiState::moveFocus(Id next, bool openingDialog) {
     FocusMove change{focus_, next, {}};
     if (const auto* previous = find(focus_)) change.previous = componentLifetime(previous->id);
     focus_ = std::move(next);
+    invalidate();
     const auto arrived = focusRevision_;
     const bool nested = std::exchange(notifyingFocus_, true);
     struct Reset {
@@ -2317,16 +2318,22 @@ Result detail::UiState::setError(std::string_view id, std::u16string message) {
     // A write-back or a confirmation may finish after application code removed the field: nothing more is written to it.
     if (!component || removalPending(id)) return {Status::notFound, std::u16string(componentGone)};
     if (!componentType(component->kind).acceptsError()) return {Status::notSupported, u"Labels cannot have errors"};
-    if (message.empty()) { if (auto it = errors_.find(id); it != errors_.end()) errors_.erase(it); }
-    else errors_.insert_or_assign(component->id, std::move(message));
+    if (storeError(component->id, std::move(message))) invalidate();
     return {};
+}
+bool detail::UiState::storeError(const Id& id, std::u16string message) {
+    const auto shown = errors_.find(id);
+    if (message == (shown == errors_.end() ? std::u16string_view{} : std::u16string_view{shown->second})) return false;
+    if (message.empty()) errors_.erase(shown);
+    else errors_.insert_or_assign(id, std::move(message));
+    return true;
 }
 void detail::UiState::enable(std::string_view id, bool enabled) {
     const Id target(id);
     OperationScope operation(this, true);
     if (!operation.beginForComponent(target) || !componentAdmission(target)) return;
     const auto identity = identityOf(*find(target));
-    find(target)->enabled = enabled;
+    const bool changed = std::exchange(find(target)->enabled, enabled) != enabled;
     const auto disabling = [&] {
         return !enabled && componentAdmission(identity) && !find(target)->enabled;
     };
@@ -2335,12 +2342,13 @@ void detail::UiState::enable(std::string_view id, bool enabled) {
     if (disabling() && popupSource_ == target) closePopup();
     if (disabling() && focus_ == target) moveFocus({});
     refreshTooltips();
+    if (changed) invalidate();
 }
 void detail::UiState::setReadOnly(std::string_view id, bool readOnly) {
     OperationScope operation(this);
     if (auto* component = find(id)) {
         if (readOnly && pendingClipboard_ && pendingClipboard_->target == id) pendingClipboard_.reset();
-        component->readOnly = readOnly;
+        if (std::exchange(component->readOnly, readOnly) != readOnly) invalidate();
     }
 }
 void detail::UiState::check(std::string_view id, bool checked) {

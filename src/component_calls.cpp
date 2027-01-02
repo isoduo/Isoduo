@@ -113,6 +113,7 @@ struct ComponentCalls {
             handle = state->typedHandle(*state->find(id));
         });
         if (!created) return {created.status, created.message, std::nullopt};
+        state->invalidate();  // the host may build the component into its next layout
         return {Status::ok, {}, std::move(*handle)};
     }
 };

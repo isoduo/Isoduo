@@ -87,11 +87,11 @@ void FieldConnection<Value, Handle, Write>::sourceChanged(ComponentWrite& compon
                             const auto shown = ui.errors_.find(component.id());
                             field.errorBeforeRefusal = shown == ui.errors_.end() ? std::u16string() : shown->second;
                         }
-                        ui.setError(component.id(), std::u16string(refusal));
+                        ui.storeError(component.id(), std::u16string(refusal));
                         return {};
                     }
                     if (field.errorBeforeRefusal) {
-                        ui.setError(component.id(), std::move(*field.errorBeforeRefusal));
+                        ui.storeError(component.id(), std::move(*field.errorBeforeRefusal));
                         field.errorBeforeRefusal.reset();
                     }
                 }
@@ -414,15 +414,18 @@ Result FieldConnection<Value, Handle, Write>::useLatest(ComponentWrite& componen
         return result;
     } else {
         using Instance = FieldInstance<FieldConnection>;
+        bool changed = false;
         if (auto access = component.updateInstance("useLatest", [&](ComponentWrite::Instance& instance) -> Result {
                 auto& field = instance.require<Instance>().connection;
                 if constexpr (std::is_same_v<Handle, SliderHandle>)
                     if (field.value != field.sourceValue) ui.sliderLand(id);
-                field.value = field.shownFor(field.sourceValue);
+                auto latest = field.shownFor(field.sourceValue);
+                changed = field.value != latest;
+                field.value = std::move(latest);
                 field.origin = field.sourceValue;
                 return {};
             }); !access) return access;
-        if constexpr (std::is_same_v<Handle, DropdownHandle>) component.invalidate();
+        if (changed) component.invalidate();
         component.setError(u"");
         return ui.notify();
     }

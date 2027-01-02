@@ -951,6 +951,77 @@ void textEditRequestsItsFrameAfterTheWrite() {
           "A refused write keeps the draft and its error, which a frame shows");
 }
 
+// The same for what a component shows besides its text: its error, whether it is enabled or read-only, the focus, a
+// draft that is dropped, and the component itself.
+void stateChangesRequestAFrame() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    const OptionValue one{"one"}, two{"two"};
+    const std::vector<OptionItem> items{{one, u"One"}, {two, u"Two"}};
+    const auto text = test::requireValue(ui.addTextField({.id = "text"}));
+    const auto checkbox = test::requireValue(ui.addCheckbox({.id = "checkbox"}));
+    const auto radio = test::requireValue(ui.addRadioGroup({.id = "radio"}, items));
+    const auto slider = test::requireValue(ui.addSlider({.id = "slider"}, {0, 10, 1}));
+    const auto dropdown = test::requireValue(ui.addDropdown({.id = "dropdown"}, items));
+    const auto list = test::requireValue(ui.addList({.id = "list"}, items));
+    const auto button = test::requireValue(ui.addButton({.id = "button"}));
+    const auto area = test::requireValue(ui.addDrawingArea({.id = "area"}));
+    const auto tabs = test::requireValue(ui.addTabs({.id = "tabs"}, {{one, u"One", true, {}}, {two, u"Two", true, {}}}));
+    const auto navigation = test::requireValue(ui.addNavigationList({.id = "navigation"}, {{one, u"One", true, {}}, {two, u"Two", true, {}}}, one));
+    const std::optional<OptionValue> selected = one;
+    const auto accept = [](const auto&) { return Result{}; };
+    check(bool(checkbox.connectSource({[] { return false; }, test::ignoreNotifications})) && bool(checkbox.connectConfirmed(accept)) &&
+              bool(radio.connectSource({[&] { return selected; }, test::ignoreNotifications})) && bool(radio.connectConfirmed(accept)) &&
+              bool(slider.connectSource({[] { return 1; }, test::ignoreNotifications})) && bool(slider.connectConfirmed(accept)) &&
+              bool(dropdown.connectSource({[&] { return selected; }, test::ignoreNotifications})) && bool(dropdown.connectConfirmed(accept)),
+          "Connect the fields that keep a draft");
+    int frames = 0;
+    detail::access(ui).onInvalidate([&] { ++frames; });
+    // Runs the change twice: the first shows, and the second finds nothing left to change.
+    const auto asksOnce = [&](const std::string& name, const auto& change) {
+        frames = 0;
+        check(bool(change()) && frames > 0, (name + " requests a frame").c_str());
+        frames = 0;
+        check(bool(change()) && frames == 0, (name + " again requests none").c_str());
+    };
+    asksOnce("setError", [&] { return text.setError(u"Refused"); });
+    asksOnce("setError with another message", [&] { return text.setError(u"Refused again"); });
+    asksOnce("Clearing the error", [&] { return text.setError(u""); });
+    asksOnce("readOnly", [&] { return text.readOnly(true); });
+    asksOnce("Ending readOnly", [&] { return text.readOnly(false); });
+
+    const auto focuses = [&](const std::string& name, const auto& component) {
+        asksOnce("Focusing the " + name, [&] { return component.focus(); });
+    };
+    focuses("text field", text); focuses("checkbox", checkbox); focuses("radio group", radio); focuses("slider", slider);
+    focuses("dropdown", dropdown); focuses("list", list); focuses("button", button); focuses("tabs", tabs); focuses("navigation list", navigation);
+    asksOnce("Verb::focus", [&] { return ui.semantics().perform({"text"}, Verb::focus); });
+
+    const auto drops = [&](const std::string& name, const auto& field, const auto& edit) {
+        check(bool(edit()), ("Make a draft in the " + name).c_str());
+        asksOnce("useLatest of the " + name, [&] { return field.useLatest(); });
+    };
+    drops("checkbox", checkbox, [&] { return checkbox.toggle(); });
+    drops("radio group", radio, [&] { return radio.select(two); });
+    drops("slider", slider, [&] { return slider.setValue(7); });
+    drops("dropdown", dropdown, [&] { return dropdown.select(two); });
+
+    const auto switches = [&](const std::string& name, const auto& component) {
+        asksOnce("Disabling the " + name, [&] { return component.enable(false); });
+        asksOnce("Enabling the " + name, [&] { return component.enable(true); });
+    };
+    switches("text field", text); switches("checkbox", checkbox); switches("radio group", radio); switches("slider", slider);
+    switches("dropdown", dropdown); switches("list", list); switches("button", button); switches("drawing area", area);
+
+    check(bool(button.enable(false)), "Disable the button");
+    frames = 0;
+    check(button.focus().status == Status::disabled && frames == 0, "A refused focus requests no frame");
+    check(!ui.addButton({.id = "button"}) && frames == 0, "A refused creation requests no frame");
+    check(bool(ui.addButton({.id = "new"})) && frames > 0, "A new component requests a frame");
+    check(bool(button.remove()), "Remove the button");
+    frames = 0;
+    check(!button.enable(true) && frames == 0, "A removed component requests no frame");
+}
+
 void ungroupedConfirmedConnectionWritesOnlyOnConfirm() {
     std::u16string model = u"before", origin;
     std::function<void()> changed;
@@ -2696,6 +2767,7 @@ TEST(components, unconnectedTextRejectsEdits) { unconnectedTextRejectsEdits(); }
 TEST(components, ungroupedConfirmedConnectionWritesOnlyOnConfirm) { ungroupedConfirmedConnectionWritesOnlyOnConfirm(); }
 TEST(components, programmaticTextEditsRequestAFrame) { programmaticTextEditsRequestAFrame(); }
 TEST(components, textEditRequestsItsFrameAfterTheWrite) { textEditRequestsItsFrameAfterTheWrite(); }
+TEST(components, stateChangesRequestAFrame) { stateChangesRequestAFrame(); }
 TEST(components, sourceNotificationsRequestARepaint) { sourceNotificationsRequestARepaint(); }
 TEST(components, cancellingARejectedDraftClearsItsErrorWithoutWriting) { cancellingARejectedDraftClearsItsErrorWithoutWriting(); }
 TEST(components, explicitImmediateWriteKeepsARejectedDraft) { explicitImmediateWriteKeepsARejectedDraft(); }

@@ -593,6 +593,7 @@ public:
     void endTextDrag();
     // Owner (application) configuration. These are not user operations and skip admission checks.
     Result setError(std::string_view id, std::u16string message);  // empty clears
+    bool storeError(const Id& id, std::u16string message);  // setError without its repaint; answers whether the error changed
     void enable(std::string_view id, bool enabled);  // disabling the focused component releases focus
     void setReadOnly(std::string_view id, bool readOnly);
     void check(std::string_view id, bool checked);
