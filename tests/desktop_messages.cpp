@@ -330,22 +330,23 @@ void contextMenuAtAPointFocusesAndOpens() {
 }
 
 // An edit the application posts reaches the screen without any input (#254), and the window then stops painting.
-void postedEditIsPresented() {
-    World world;
-    auto& host = *world.host;
-    host.hiddenSource([] { return false; });
-    host.coveredSource([] { return false; });
+// The host's window shown without taking the foreground, and the frames it presents.
+struct ShownWindow {
+    detail::DesktopHost& host;
     int frames = 0;
-    unsigned presentedLength = 0;
-    host.onPresented = [&] {
-        ++frames;
-        presentedLength = detail::findPlacement(host.frame(), "name")->run.stops.back().first;
-    };
-    // Twice: the system replaces a process's first ShowWindow with what its parent asked for.
-    ShowWindow(host.window(), SW_SHOWNOACTIVATE);
-    ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+
+    template<class Presented>
+    ShownWindow(World& world, Presented presented) : host(*world.host) {
+        host.hiddenSource([] { return false; });
+        host.coveredSource([] { return false; });
+        host.onPresented = [this, presented] { ++frames; presented(); };
+        // Twice: the system replaces a process's first ShowWindow with what its parent asked for.
+        ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+        ShowWindow(host.window(), SW_SHOWNOACTIVATE);
+    }
+    ~ShownWindow() { host.onPresented = {}; }
     // Pumps until the window presented nothing for half a second, and answers whether it did within ten seconds.
-    const auto settle = [&] {
+    bool settle() {
         const auto end = GetTickCount64() + 10000;
         auto quietSince = GetTickCount64();
         for (int seen = frames; GetTickCount64() < end;) {
@@ -355,22 +356,56 @@ void postedEditIsPresented() {
             else if (GetTickCount64() - quietSince > 500) return true;
         }
         return false;
-    };
-    check(settle() && frames > 0 && presentedLength == 2, "The window shows the first text and idles");
-    const int before = frames;
+    }
+};
+
+void postedEditIsPresented() {
+    World world;
+    auto& host = *world.host;
+    unsigned presentedLength = 0;
+    ShownWindow window(world, [&] {
+        presentedLength = detail::findPlacement(host.frame(), "name")->run.stops.back().first;
+    });
+    check(window.settle() && window.frames > 0 && presentedLength == 2, "The window shows the first text and idles");
+    const int before = window.frames;
     check(bool(host.post([&] { check(bool(world.name.setValue(u"abcde")), "Set the text"); })), "Post the edit");
-    check(settle() && frames > before && presentedLength == 5, "A frame with the new text is presented");
-    const int after = frames;
+    check(window.settle() && window.frames > before && presentedLength == 5, "A frame with the new text is presented");
+    const int after = window.frames;
     // A failure inside posted work stops the UI, which would also present no frame.
     bool accepted = false;
     check(bool(host.post([&] { accepted = bool(world.name.setValue(u"abcde")); })), "Post the same text");
-    check(settle() && accepted && !world.ui.stopReason(), "The same text is accepted");
-    check(frames == after, "The same text presents no frame");
+    check(window.settle() && accepted && !world.ui.stopReason(), "The same text is accepted");
+    check(window.frames == after, "The same text presents no frame");
+}
+
+// What a component shows besides its text: each change is posted to an idle window, which gets no input.
+void postedStateIsPresented() {
+    World world;
+    ComponentSnapshot presented;
+    ShownWindow window(world, [&] { presented = test::requireValue(world.name.describe()); });
+    check(window.settle() && window.frames > 0 && presented.error.empty(), "The window shows the field and idles");
+    const auto presents = [&](const char* name, const std::function<Result()>& change, const auto& shown) {
+        for (const bool again : {false, true}) {
+            const int before = window.frames;
+            bool accepted = false;
+            check(bool(world.host->post([&] { accepted = bool(change()); })), name);
+            check(window.settle() && accepted && !world.ui.stopReason(), name);
+            check(again ? window.frames == before : window.frames > before && shown(), name);
+        }
+    };
+    presents("An error is presented once", [&] { return world.name.setError(u"Refused"); }, [&] { return presented.error == u"Refused"; });
+    presents("The focus is presented once", [&] { return world.name.focus(); }, [&] { return presented.focused; });
+    presents("A read-only field is presented once", [&] { return world.name.readOnly(true); }, [&] { return presented.readOnly; });
+    presents("A disabled field is presented once", [&] { return world.name.enable(false); }, [&] { return !presented.enabled; });
 }
 }
 
 TEST(DesktopMessages, postedEditIsPresented) {
     postedEditIsPresented();
+}
+
+TEST(DesktopMessages, postedStateIsPresented) {
+    postedStateIsPresented();
 }
 
 // Legacy case: composition_starts_and_updates

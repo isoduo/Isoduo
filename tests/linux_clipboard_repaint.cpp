@@ -12,6 +12,7 @@
 // thread with a second connection. wayland needs no compositor: tests/wayland_compositor_fixture.hpp serves one from a
 // second thread.
 #include "wayland_compositor_fixture.hpp"
+#include "core_types.hpp"
 #include "desktop_linux_test.hpp"
 #include "isoduo/desktop.hpp"
 #include "utf.hpp"
@@ -34,7 +35,7 @@ using detail::LinuxDesktopTest;
 using test::check;
 
 namespace {
-enum class Action { paste, cut, failedPaste, postedEdit };
+enum class Action { paste, cut, failedPaste, postedEdit, postedError };
 // Whether the field's source reports the write-back itself. A field takes a paste or a cut only with a connected write.
 enum class Binding { silent, notifying };
 constexpr std::u16string_view original = u"replace me";
@@ -277,6 +278,9 @@ void clipboardResultIsPresented(DesktopBackendKind backend, Action action, Bindi
               return Result{};
           })), "Connect the write");
 
+    check(bool(ui.addLabel({.id = "field.error", .target = "field", .labelKind = LabelKind::error})), "Add the error label");
+    const bool posted = action == Action::postedEdit || action == Action::postedError;
+
     std::unique_ptr<Peer> peer;
     if (backend == DesktopBackendKind::wayland) peer = std::make_unique<WaylandPeer>(action);
     else peer = std::make_unique<X11Peer>(action);
@@ -298,12 +302,16 @@ void clipboardResultIsPresented(DesktopBackendKind backend, Action action, Bindi
     const std::u16string_view expected = action == Action::paste || action == Action::postedEdit ? pasted
                                        : action == Action::cut ? u"" : original;
     const auto draft = [&] { return test::requireValue(field.draft()); };
-    const auto done = [&] { return action == Action::failedPaste ? failures == 1 : draft() == expected; };
+    const auto done = [&] {
+        if (action == Action::postedError) return !test::requireValue(field.describe()).error.empty();
+        return action == Action::failedPaste ? failures == 1 : draft() == expected;
+    };
     int frames = 0;
     bool presented = false;
-    LinuxDesktopTest::observeFrames(desktop, [&](const Frame&, const detail::ClientGeometry&) {
+    LinuxDesktopTest::observeFrames(desktop, [&](const Frame& frame, const detail::ClientGeometry&) {
         ++frames;
-        presented = done();
+        const auto* placed = detail::findPlacement(frame, "field");
+        presented = done() && (action != Action::postedError || (placed && !placed->errorLines.empty()));
     });
 
     enum class Step { open, pressed, released, idle, closing } step = Step::open;
@@ -319,14 +327,16 @@ void clipboardResultIsPresented(DesktopBackendKind backend, Action action, Bindi
         check(++waits < 8000, "The case finishes");
         switch (step) {
         case Step::open:
-            if (action == Action::postedEdit) {
+            if (posted) {
                 // A frame the host still owes the opened window would hide the defect.
                 quietWaits = frames && frames == framesAtKey && timeout < 0 ? quietWaits + 1 : 0;
                 framesAtKey = frames;
                 if (quietWaits < 20) return wakeLater();
                 step = Step::released;
-                check(bool(desktop.post([&] { check(bool(field.setValue(std::u16string(pasted))), "Set the text"); })),
-                      "Post the edit");
+                check(bool(desktop.post([&] {
+                          check(bool(action == Action::postedEdit ? field.setValue(std::u16string(pasted)) : field.setError(u"Refused")),
+                                "Change the field");
+                      })), "Post the change");
                 return;
             }
             if (!frames || !peer->pressControl(desktop)) return wakeLater();
@@ -387,7 +397,7 @@ int main(int argc, char** argv) {
     if (backend == DesktopBackendKind::x11) XInitThreads();
     constexpr std::pair<Action, const char*> actions[]{
         {Action::paste, "paste"}, {Action::cut, "cut"}, {Action::failedPaste, "failed paste"},
-        {Action::postedEdit, "posted edit"}};
+        {Action::postedEdit, "posted edit"}, {Action::postedError, "posted error"}};
     constexpr std::pair<Binding, const char*> sources[]{
         {Binding::silent, "silent source"}, {Binding::notifying, "notifying source"}};
     int failures = 0;
