@@ -131,18 +131,22 @@ if(key_main STREQUAL key_later)
 endif()
 # Runners with one processor name can differ in cache size, which the comparison refuses.
 include("${CMAKE_CURRENT_LIST_DIR}/component_benchmark_caches.cmake")
-foreach(machine IN ITEMS "small;266240K" "large;491520K" "again;266240K")
+# Equal machines can number the processors that share a cache differently.
+foreach(machine IN ITEMS "small;266240K;3" "large;491520K;3" "again;266240K;00000000,00000005" "shared;266240K;f")
   list(GET machine 0 name)
   list(GET machine 1 size)
+  list(GET machine 2 processors)
   file(WRITE "${root}/${name}/index0/level" "1\n")
   file(WRITE "${root}/${name}/index0/size" "48K\n")
   file(WRITE "${root}/${name}/index3/level" "3\n")
   file(WRITE "${root}/${name}/index3/size" "${size}\n")
+  file(WRITE "${root}/${name}/index3/shared_cpu_map" "${processors}\n")
   benchmark_cache_topology("${root}/${name}" caches_${name})
 endforeach()
-if(NOT caches_small STREQUAL "1/48K/|3/266240K/|" OR NOT caches_small STREQUAL caches_again
-    OR caches_small STREQUAL caches_large)
-  message(FATAL_ERROR "The key must tell cache sizes apart: ${caches_small} ${caches_large}")
+if(NOT caches_small STREQUAL "1/48K/|3/266240K/2/|" OR NOT caches_small STREQUAL caches_again
+    OR caches_small STREQUAL caches_large OR caches_small STREQUAL caches_shared)
+  message(FATAL_ERROR
+    "The key must tell only cache sizes and sharing apart: ${caches_small} ${caches_again} ${caches_large} ${caches_shared}")
 endif()
 benchmark_cache_topology("${root}/none" caches_none)
 if(NOT caches_none STREQUAL "")
