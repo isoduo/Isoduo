@@ -161,6 +161,8 @@ if(ISODUO_BUILD_TESTS)
       "-DBASELINE_DIR=${ISODUO_BENCHMARK_BASELINE_DIR}"
       "-DARCHIVE=${PROJECT_SOURCE_DIR}/third_party/benchmark.tar.gz"
       -P "${PROJECT_SOURCE_DIR}/tests/component_benchmark_report.cmake")
+    # Other tests would distort the times it compares with the saved baseline.
+    set_tests_properties(component_benchmark_report PROPERTIES RUN_SERIAL TRUE)
   endif()
   include(GoogleTest)
   block()
@@ -188,6 +190,9 @@ if(ISODUO_BUILD_TESTS)
       "-DBUILD_DIR=${CMAKE_BINARY_DIR}" "-DGENERATOR=${CMAKE_GENERATOR}"
       -P "${PROJECT_SOURCE_DIR}/tests/primary_core_inventory.cmake")
   endif()
+  add_test(NAME primary_core_inventory_fixture COMMAND "${CMAKE_COMMAND}" "-DGENERATOR=${CMAKE_GENERATOR}"
+    -P "${PROJECT_SOURCE_DIR}/tests/primary_core_inventory_test.cmake")
+  set_tests_properties(primary_core_inventory_fixture PROPERTIES TIMEOUT 120)
   # Test-only entry points into the UI environment. It has no install rule: applications never receive it.
   add_library(isoduo_test_probe STATIC tests/test_probe.cpp)
   isoduo_target(isoduo_test_probe)
@@ -333,6 +338,7 @@ if(ISODUO_BUILD_TESTS)
       add_test(NAME button_archive COMMAND "${CMAKE_COMMAND}" ${package_test_options}
         "-DCC=${CMAKE_C_COMPILER}" "-DSTATIC_PREFIX=${CMAKE_STATIC_LIBRARY_PREFIX}"
         "-DSTATIC_SUFFIX=${CMAKE_STATIC_LIBRARY_SUFFIX}" -P "${PROJECT_SOURCE_DIR}/tests/button_archive.cmake")
+      set_tests_properties(button_archive PROPERTIES PROCESSORS 4)
     endif()
     add_test(NAME consumer_example COMMAND "${CMAKE_COMMAND}" ${package_test_options}
       -P "${PROJECT_SOURCE_DIR}/tests/package/consumer.cmake")
@@ -343,6 +349,8 @@ if(ISODUO_BUILD_TESTS)
     add_test(NAME package_contract COMMAND "${CMAKE_COMMAND}" ${package_test_options}
       -P "${PROJECT_SOURCE_DIR}/tests/package/contract.cmake")
     set_tests_properties(package_contract PROPERTIES FIXTURES_REQUIRED package)
+    # These build consumers with their own parallel jobs, so they never overlap.
+    set_tests_properties(consumer_example package_cross_compiler package_contract PROPERTIES PROCESSORS 4)
     set_property(TEST package_install about_package_no_json consumer_example package_cross_compiler package_contract
       APPEND PROPERTY LABELS package-consumer)
   endif()

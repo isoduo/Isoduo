@@ -22,3 +22,5 @@ add_test(NAME component_case_isolation COMMAND "${CMAKE_COMMAND}"
   "-DBUILD_DIR=${PROJECT_BINARY_DIR}" "-DCONFIG=$<CONFIG>"
   "-DCOMPONENT_TESTS=$<TARGET_FILE:isoduo_components_tests>"
   -P "${CMAKE_CURRENT_LIST_DIR}/component_case_isolation.cmake")
+# It runs two cases at a time in a CTest of its own.
+set_tests_properties(component_case_isolation PROPERTIES PROCESSORS 2)

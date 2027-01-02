@@ -47,7 +47,14 @@ check_build(warm Release A "(direct|preprocessed)_cache_hit")
 file(WRITE "${root}/value.hpp" "constexpr char value = 'B';\n")
 check_build(changed-header Release B cache_miss)
 # Require independent configurations even when their generated flags coincide.
-check_build(changed-config Debug B cache_miss "-DCMAKE_CXX_FLAGS_DEBUG=-O3 -DNDEBUG")
+set(optimized "-DCMAKE_CXX_FLAGS_DEBUG=-O3 -DNDEBUG")
+check_build(changed-config Debug B cache_miss "${optimized}")
+# An instrumented build must never link objects compiled without instrumentation.
+# Trapping checks need no sanitizer runtime on the runner.
+set(instrumented "-DCMAKE_CXX_FLAGS=-fsanitize=undefined -fsanitize-undefined-trap-on-error")
+check_build(instrumented Debug B cache_miss "${optimized}" "${instrumented}")
+check_build(instrumented-warm Debug B "(direct|preprocessed)_cache_hit" "${optimized}" "${instrumented}")
+check_build(uninstrumented Debug B "(direct|preprocessed)_cache_hit" "${optimized}" -DCMAKE_CXX_FLAGS=)
 check_build(desktop Release B cache_miss -DISODUO_BUILD_DESKTOP=ON)
 unset(ENV{ISODUO_COMPILER_CACHE})
 check_build(uncached Release B "")

@@ -39,6 +39,8 @@ if(ISODUO_CLANG_TIDY AND ISODUO_CLANG_QUERY)
       -P "${CMAKE_CURRENT_LIST_DIR}/${test}.cmake")
     set_property(TEST ${test} APPEND PROPERTY LABELS static-analysis)
   endforeach()
+  # Each category runs up to four Clang shards of its own.
+  set_tests_properties(identifier_naming empty_catch exception_escape cpp_diagnostics PROPERTIES PROCESSORS 4)
 elseif(ISODUO_REQUIRE_CLANG_TIDY OR "$ENV{CI}")
   message(FATAL_ERROR "clang-tidy and clang-query are required for the static analysis CTests")
 else()

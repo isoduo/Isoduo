@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/BuildStamp.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/CTestInventory.cmake")
 
 if(NOT IS_DIRECTORY "${BUILD_DIR}" OR NOT IS_ABSOLUTE "${REPORT_DIR}")
   message(FATAL_ERROR "Supply BUILD_DIR and an absolute REPORT_DIR")
@@ -94,42 +95,15 @@ execute_process(COMMAND ${ctest} --show-only=json-v1 OUTPUT_VARIABLE inventory
 execute_process(COMMAND ${ctest} ${selection} --show-only=json-v1 OUTPUT_VARIABLE selected
   COMMAND_ERROR_IS_FATAL ANY)
 
-function(inventory_names json out)
-  string(JSON count LENGTH "${json}" tests)
-  # Each JSON query parses the whole inventory again, which takes most of a
-  # minute for a full build. Read CTest's own layout, and query it only when
-  # that does not give one plain name for each test.
-  string(REGEX MATCHALL "\n      \"name\" : \"[^\n]*\"" lines "${json}")
-  list(LENGTH lines line_count)
-  set(names)
-  set(index 0)
-  while(index LESS count)
-    if(line_count EQUAL count AND NOT lines MATCHES "[][\\]")
-      list(GET lines ${index} name)
-      string(REGEX REPLACE "^\n      \"name\" : \"(.*)\"$" "\\1" name "${name}")
-    else()
-      string(JSON name GET "${json}" tests ${index} name)
-    endif()
-    # A job which builds some targets lists placeholders for the others' cases,
-    # and a program discovered twice gets the same placeholder twice.
-    if(name IN_LIST names AND NOT name MATCHES "_NOT_BUILT$")
-      message(FATAL_ERROR "Duplicate CTest name: ${name}")
-    endif()
-    list(APPEND names "${name}")
-    math(EXPR index "${index} + 1")
-  endwhile()
-  set(${out} "${names}" PARENT_SCOPE)
-endfunction()
-
-inventory_names("${inventory}" all_names)
-inventory_names("${selected}" names)
+ctest_inventory("${inventory}" all_names)
+ctest_inventory("${selected}" names)
 if("${names}" STREQUAL "" OR (DEFINED CASE AND NOT "${names}" STREQUAL "${CASE}"))
   message(FATAL_ERROR "CTest selection did not resolve to the requested cases: ${names}")
 endif()
 if(DEFINED REQUIRED_LABEL)
   execute_process(COMMAND ${ctest} -L "${REQUIRED_LABEL}" --show-only=json-v1
     OUTPUT_VARIABLE required_inventory COMMAND_ERROR_IS_FATAL ANY)
-  inventory_names("${required_inventory}" required_names)
+  ctest_inventory("${required_inventory}" required_names)
   if(NOT required_names)
     message(FATAL_ERROR "No CTest cases have required label: ${REQUIRED_LABEL}")
   endif()
