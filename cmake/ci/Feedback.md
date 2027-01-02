@@ -199,8 +199,8 @@ checks determine merge eligibility.
 ## Compiler output reuse
 
 Linux Clang and GCC Release jobs use ccache for Isoduo C++ targets in the
-core and desktop presets. The Linux Debug presets support the same local
-opt-in. Windows clang-cl and MSVC, source archive verification and standalone
+core and desktop presets, and so does the Linux Clang sanitizer job. The
+Linux Debug presets support the same local opt-in. Windows clang-cl and MSVC, source archive verification and standalone
 dependency builds retain their normal build paths.
 
 | Presets | ccache | sccache | Decision |
