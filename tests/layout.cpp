@@ -478,6 +478,81 @@ void anUnfocusedFieldKeepsItsFirstTextAcrossATextSizeChange() {
     check(field->offset == field->run.x(first), "The same character stays at the left edge");
 }
 
+// The offsets of a 300 x 200 window over `page` before and after the text grows to 28 and shrinks back.
+std::vector<int> offsetsAcrossTextSizes(Ui& ui, const layout::Node& page, int offset) {
+    FakeMeasure measure;
+    ScrollState scroll;
+    arrange(page, ui, webAppearance(), measure, 300, 200, 1.f, scroll);
+    scroll.offset = offset;
+    std::vector<int> offsets{arrange(page, ui, webAppearance(), measure, 300, 200, 1.f, scroll).offset};
+    const auto normal = ui.presentation().textSize;
+    for (const int size : {28, normal}) {
+        auto settings = ui.presentation();
+        settings.textSize = size;
+        check(bool(ui.setPresentation(settings)), "Change the text size");
+        const auto frame = arrange(page, ui, webAppearance(), measure, 300, 200, 1.f, scroll);
+        check(frame.maximum > 60, "The content is taller than the window");
+        offsets.push_back(frame.offset);
+    }
+    return offsets;
+}
+
+void aPageAtItsTopStaysThereAcrossATextSizeChange() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    std::vector<layout::Node> buttons;
+    for (int i = 0; i < 12; ++i)
+        buttons.push_back(layout::component(test::requireValue(ui.addButton({.id = "b" + std::to_string(i), .label = u"Button"}))));
+    const auto page = layout::scroll(layout::column(std::move(buttons), 12, 40));
+    check(offsetsAcrossTextSizes(ui, page, 0) == std::vector<int>{0, 0, 0}, "The padding above the first button stays in view");
+
+    // Further down, the first visible button keeps its place at the top of the window.
+    FakeMeasure measure;
+    ScrollState scroll;
+    const auto arranged = [&] { return arrange(page, ui, webAppearance(), measure, 300, 200, 1.f, scroll); };
+    scroll.offset = detail::findPlacement(arranged(), "b3")->bounds.y;
+    check(detail::findPlacement(arranged(), "b3")->bounds.y == 0, "The fourth button is at the top");
+    for (const int size : {28, 16}) {
+        auto settings = ui.presentation();
+        settings.textSize = size;
+        check(bool(ui.setPresentation(settings)), "Change the text size");
+        check(detail::findPlacement(arranged(), "b3")->bounds.y == 0, "The same button is still at the top");
+    }
+
+    // The focused component is revealed, also from the top of the page.
+    scroll.offset = 0;
+    check(bool(detail::access(ui).focus("b11")), "Focus the last button");
+    check(arranged().offset == 0, "Focus alone does not scroll this arrangement");
+    auto settings = ui.presentation();
+    settings.textSize = 28;
+    check(bool(ui.setPresentation(settings)), "Larger text");
+    const auto last = detail::findPlacement(arranged(), "b11")->bounds;
+    check(last.y >= 0 && last.y + last.h <= 200, "The focused button is in view");
+}
+
+void aListAtItsTopKeepsItsCaptionAcrossATextSizeChange() {
+    auto uiOwner = test::createUi(); auto& ui = *uiOwner;
+    std::vector<OptionItem> items;
+    for (int i = 0; i < 20; ++i) items.push_back({{"row" + std::to_string(i)}, u"Row"});
+    const auto list = test::requireValue(ui.addList({.id = "list", .label = u"Caption"}, items));
+    const auto page = layout::scroll(layout::component(list));
+    check(offsetsAcrossTextSizes(ui, page, 0) == std::vector<int>{0, 0, 0}, "The caption stays in view");
+
+    FakeMeasure measure;
+    ScrollState scroll;
+    const auto row = [&] {
+        const auto frame = arrange(page, ui, webAppearance(), measure, 300, 200, 1.f, scroll);
+        return frame.find(list)->options[5].y;
+    };
+    scroll.offset = row();
+    check(scroll.offset > 0 && row() == 0, "The sixth row is at the top");
+    for (const int size : {28, 16}) {
+        auto settings = ui.presentation();
+        settings.textSize = size;
+        check(bool(ui.setPresentation(settings)), "Change the text size");
+        check(row() == 0, "The same row is still at the top");
+    }
+}
+
 void radioOptionsShareGeometryWithPointerInput() {
     for (auto* look : {&webAppearance(), &materialAppearance()}) {
         std::optional<OptionValue> model;
@@ -1050,6 +1125,14 @@ TEST(layout, AC08_pointer_hits_map_to_the_painted_caret_positions) {
 
 TEST(layout, an_unfocused_field_keeps_its_first_text_across_a_text_size_change) {
     anUnfocusedFieldKeepsItsFirstTextAcrossATextSizeChange();
+}
+
+TEST(layout, a_page_at_its_top_stays_there_across_a_text_size_change) {
+    aPageAtItsTopStaysThereAcrossATextSizeChange();
+}
+
+TEST(layout, a_list_at_its_top_keeps_its_caption_across_a_text_size_change) {
+    aListAtItsTopKeepsItsCaptionAcrossATextSizeChange();
 }
 
 TEST(layout, AC04_long_text_keeps_caret_visible_and_reset_clears_offset) {
